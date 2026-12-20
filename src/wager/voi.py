@@ -1,0 +1,66 @@
+"""Value of Information estimators."""
+
+from __future__ import annotations
+
+import numpy as np
+import xarray as xr
+from pydantic import BaseModel, ConfigDict, Field
+
+from wager._dims import stack_samples
+from wager.config import Constants as C
+from wager.types import Sense
+
+
+class EVPIResult(BaseModel):
+    """Expected Value of Perfect Information estimate."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    sense: Sense
+    value: float = Field(ge=0.0, allow_inf_nan=False)
+    mc_se: float = Field(ge=0.0, allow_inf_nan=False)
+    expected_current: float = Field(allow_inf_nan=False)
+    expected_perfect_info: float = Field(allow_inf_nan=False)
+
+    def __str__(self) -> str:
+        label = "payoff" if self.sense == "maximise" else "loss"
+        return (
+            f"EVPI: {self.value:.4g} ± {self.mc_se:.4g} "
+            f"(current {label}: {self.expected_current:.4g}, "
+            f"perfect-info {label}: {self.expected_perfect_info:.4g})"
+        )
+
+
+def evpi(
+    payoffs: xr.DataArray,
+    *,
+    sample_dims: tuple[str, ...],
+    sense: Sense = "maximise",
+) -> EVPIResult:
+    """Compute Expected Value of Perfect Information from canonical payoffs."""
+    stacked = stack_samples(payoffs, sample_dims)
+    data = np.asarray(
+        stacked.transpose(C.SAMPLE_DIM, C.ACTION_DIM).values, dtype=np.float64
+    )
+    n_samples = data.shape[0]
+
+    best_per_draw = np.max(data, axis=1)
+    expected_by_action = np.mean(data, axis=0)
+    best_idx = int(np.argmax(expected_by_action))
+
+    regret_of_best = best_per_draw - data[:, best_idx]
+    value = float(np.mean(regret_of_best))
+    mc_se = (
+        float(np.std(regret_of_best, ddof=1) / np.sqrt(n_samples))
+        if n_samples > 1
+        else 0.0
+    )
+
+    sign = 1.0 if sense == "maximise" else -1.0
+    return EVPIResult(
+        sense=sense,
+        value=value,
+        mc_se=mc_se,
+        expected_current=float(sign * expected_by_action[best_idx]),
+        expected_perfect_info=float(sign * np.mean(best_per_draw)),
+    )

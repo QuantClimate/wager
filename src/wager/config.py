@@ -15,10 +15,12 @@ from typing import Final
 class _Constants:
     """Immutable namespace of canonical dimension names and defaults."""
 
-    # --- Canonical xarray dimensions (`_dims.py`, `beliefs.py`) ---
+    # --- Canonical xarray dimensions (`_dims.py`, `beliefs.py`, `decision.py`) ---
     SAMPLE_DIM: str = "sample"
     CHAIN_DIM: str = "chain"
     DRAW_DIM: str = "draw"
+    ACTION_DIM: str = "action"
+    CRITERION_DIM: str = "criterion"
     MCMC_DIMS: tuple[str, str] = (CHAIN_DIM, DRAW_DIM)
 
     # --- Ingestion defaults (`beliefs.py`) ---
