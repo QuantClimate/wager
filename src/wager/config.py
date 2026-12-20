@@ -25,5 +25,10 @@ class _Constants:
     DEFAULT_GROUP: str = "posterior"
     DEFAULT_DATAARRAY_VAR: str = "value"
 
+    # --- Criterion defaults (`criteria.py`) ---
+    DEFAULT_CVAR_ALPHA: float = 0.05
+    DEFAULT_RISK_WEIGHT: float = 0.5
+    DEFAULT_CRITERION_NAME: str = "custom"
+
 
 Constants: Final[_Constants] = _Constants()
