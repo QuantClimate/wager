@@ -2,9 +2,9 @@
 
 Framework-agnostic Bayesian decision analysis and Value of Information in Python.
 
-`wager` sits downstream of your probabilistic programming or forecasting stack (`PyMC`, `NumPyro`, `Stan`, `GPJax`, `Impulso`, or raw NumPy/DataFrame posterior draws) and turns posterior uncertainty into defensible decisions.
+`wager` sits downstream of your probabilistic programming or forecasting stack (`PyMC`, `NumPyro`, `Stan`, `GPJax`, `Impulso`, or raw `xarray`/NumPy/DataFrame draws) and turns posterior uncertainty into risk-aware decisions with honest MCMC Monte Carlo uncertainty.
 
-> **Status:** Early pre-alpha (`0.0.1`). The core `Belief` and `Criterion` protocols, discrete decision evaluation (`ExpectedValue`, `CVaR`), and `EVPI` are live; continuous actions, EVPPI/EVSI, stochastic dominance, and decision sensitivity analysis are next.
+> **Status:** Early pre-alpha (`0.0.x`). Core `xarray`-backed `Belief`, `Criterion` seam (`ExpectedValue`, `CVaR`, `MeanCVaR`, `CARA`, `from_callable`), native payoff/loss `Decision`, `compare()`, chain-aware ESS/MCSE, and `evpi()` are in place.
 
 ## Installation
 
@@ -12,50 +12,40 @@ Framework-agnostic Bayesian decision analysis and Value of Information in Python
 pip install wager
 ```
 
-Requires Python 3.11 or later.
+Requires Python 3.12 or later.
 
 ## Quickstart
 
 ```python
 import numpy as np
+import xarray as xr
 import wager
 
 rng = np.random.default_rng(42)
-belief = {
-    "demand": rng.normal(loc=100.0, scale=20.0, size=10_000),
-}
+demand = xr.DataArray(
+    rng.lognormal(mean=np.log(100.0), sigma=0.35, size=(4, 500)),
+    dims=("chain", "draw"),
+)
+idata = xr.DataTree.from_dict({"posterior_predictive": xr.Dataset({"demand": demand})})
 
 
 def net_profit(order_qty, draws):
-    sold = np.minimum(order_qty, np.maximum(draws["demand"], 0.0))
-    return 12.0 * sold - 5.0 * order_qty
+    sold = np.minimum(order_qty, draws["demand"])
+    return 14.0 * sold - 6.0 * order_qty
 
 
 problem = wager.Decision(
-    belief=belief,
+    idata,
     actions=[80, 100, 120, 140],
     payoff=net_profit,
+    group="posterior_predictive",
 )
 
-# Risk-neutral optimal decision
-ev = problem.solve(wager.ExpectedValue())
-print(ev.best_action, ev.best_score)
-
-# Tail-risk-averse decision (mean of worst 5% of outcomes)
-tail = problem.solve(wager.CVaR(alpha=0.05))
-print(tail.best_action, tail.best_score)
-
-# Maximum amount worth paying for perfect demand information
-evpi = problem.evpi()
-print(f"EVPI = {evpi.value:.2f} +/- {evpi.mc_se:.2f}")
+print(problem.compare())  # ExpectedValue, MeanCVaR(0.05), CVaR(0.05)
+print(problem.evpi())  # Expected Value of Perfect Information + chain-aware MCSE
 ```
 
-## Core Protocols
-
-`wager` is built around two runtime-checkable protocols so you can plug in custom posterior containers or custom risk preferences without inheritance boilerplate:
-
-- `wager.Belief`: any object exposing `n_draws`, `variables`, and `as_dict()`. `wager.as_belief(...)` automatically adapts dicts of arrays, Polars/Pandas DataFrames, and duck-typed ArviZ `InferenceData` / `xarray` objects.
-- `wager.Criterion`: any object exposing `name` and `score(payoffs) -> scores`, where `payoffs` has shape `(n_draws, n_actions)`.
+See [docs/tutorials/quickstart.py](docs/tutorials/quickstart.py) for a complete walkthrough including native positive-loss framing and custom criteria via `wager.from_callable`.
 
 ## License
 
