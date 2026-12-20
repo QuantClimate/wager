@@ -124,7 +124,7 @@ def test_from_callable_and_validation_errors() -> None:
     assert res.best_action == "b"
 
     with pytest.raises(ValidationError):
-        problem.solve(lambda p: p.mean(dim="sample"))  # type: ignore[arg-type]
+        problem.solve(lambda p: p.mean(dim="sample"))  # ty: ignore[invalid-argument-type]
 
     ds = xr.Dataset({"x": (("sample", "horizon"), np.ones((4, 3)))})
     with pytest.raises(ValueError, match="unreduced dim"):

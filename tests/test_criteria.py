@@ -112,4 +112,4 @@ def test_pydantic_and_input_validation_errors() -> None:
     with pytest.raises(ValueError, match="non-finite"):
         ExpectedValue().score(_da(np.array([1.0, np.nan])))
     with pytest.raises(TypeError, match="callable"):
-        from_callable(123)  # type: ignore[arg-type]
+        from_callable(123)  # ty: ignore[invalid-argument-type]
