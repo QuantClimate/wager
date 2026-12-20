@@ -1,0 +1,37 @@
+/* Calibrated Ledger oxblood accent for shibuya (mirrors Impulso). */
+:root,
+.light,
+.light-theme {
+    --crimson-1: #fdf9f8;
+    --crimson-2: #fbf1ef;
+    --crimson-3: #f4e7e4;
+    --crimson-4: #eedad5;
+    --crimson-5: #e7cbc5;
+    --crimson-6: #ddb8b0;
+    --crimson-7: #cf9d93;
+    --crimson-8: #bd7d71;
+    --crimson-9: #7a2e2a;
+    --crimson-10: #5f231f;
+    --crimson-11: #7a2e2a;
+    --crimson-12: #43201d;
+    --crimson-contrast: #faf9f7;
+    --crimson-surface: #f8efeccc;
+}
+
+.dark,
+.dark-theme {
+    --crimson-1: #1d1412;
+    --crimson-2: #241815;
+    --crimson-3: #35201b;
+    --crimson-4: #422620;
+    --crimson-5: #4e2c25;
+    --crimson-6: #5e352c;
+    --crimson-7: #754138;
+    --crimson-8: #955347;
+    --crimson-9: #cf6f60;
+    --crimson-10: #dd8171;
+    --crimson-11: #f2a291;
+    --crimson-12: #fbe1da;
+    --crimson-contrast: #201b19;
+    --crimson-surface: #35201b80;
+}
