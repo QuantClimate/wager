@@ -9,12 +9,14 @@ from wager.criteria import (
     MeanCVaR,
     from_callable,
 )
-from wager.decision import Decision, DecisionResult, EVPIResult
+from wager.decision import ComparisonResult, Decision, DecisionResult
+from wager.voi import EVPIResult
 
 __all__ = [
     "CARA",
     "Belief",
     "CVaR",
+    "ComparisonResult",
     "Criterion",
     "Decision",
     "DecisionResult",

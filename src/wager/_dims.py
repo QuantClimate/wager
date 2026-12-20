@@ -26,12 +26,12 @@ def detect_sample_dims(dims: Sequence[Hashable]) -> tuple[str, ...]:
     )
 
 
-def normalize_dataset(
+def normalise_dataset(
     ds: xr.Dataset,
     *,
     vars: Sequence[str] | None = None,
 ) -> tuple[xr.Dataset, tuple[str, ...]]:
-    """Normalize a dataset onto leading canonical sample dims."""
+    """Normalise a dataset onto leading canonical sample dims."""
     if vars is not None:
         missing = [v for v in vars if v not in ds.data_vars]
         if missing:
@@ -67,8 +67,8 @@ def normalize_dataset(
     if n_samples == 0:
         raise ValueError("Belief must contain at least one draw.")
 
-    normalized = ds.transpose(*sample_dims, ...)
-    return normalized, sample_dims
+    normalised = ds.transpose(*sample_dims, ...)
+    return normalised, sample_dims
 
 
 def stack_samples(obj: XArrayT, sample_dims: tuple[str, ...]) -> XArrayT:

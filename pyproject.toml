@@ -20,7 +20,7 @@ keywords = [
 ]
 requires-python = ">=3.11"
 dependencies = [
-    "narwhals>=1.0",
+    "narwhals>=1.15",
     "numpy>=1.26",
     "pydantic>=2.10",
     "scipy>=1.10",

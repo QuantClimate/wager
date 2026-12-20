@@ -11,7 +11,7 @@ import narwhals as nw
 import numpy as np
 import xarray as xr
 
-from wager._dims import normalize_dataset, stack_samples
+from wager._dims import normalise_dataset, stack_samples
 from wager.config import Constants as C
 
 
@@ -83,12 +83,12 @@ def as_belief(
             raise ValueError("`group` is not supported when passing a Belief.")
         if vars is None:
             return obj
-        ds, dims = normalize_dataset(obj.dataset, vars=vars)
+        ds, dims = normalise_dataset(obj.dataset, vars=vars)
         return Belief(dataset=ds, sample_dims=dims)
 
     ds = _extract_dataset(obj, group=group)
-    normalized, sample_dims = normalize_dataset(ds, vars=vars)
-    return Belief(dataset=normalized, sample_dims=sample_dims)
+    normalised, sample_dims = normalise_dataset(ds, vars=vars)
+    return Belief(dataset=normalised, sample_dims=sample_dims)
 
 
 @singledispatch
