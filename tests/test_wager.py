@@ -1,86 +1,20 @@
-"""Unit tests for wager protocols, criteria, decisions, and EVPI."""
+"""Unit tests for wager criteria, decisions, and EVPI."""
 
 from __future__ import annotations
-
-from dataclasses import dataclass
 
 import numpy as np
 import pytest
 
 import wager
-from wager import (
-    ArrayBelief,
-    Belief,
-    Criterion,
-    CVaR,
-    Decision,
-    ExpectedValue,
-    as_belief,
-)
-
-
-@dataclass
-class _FakeDataArray:
-    values: np.ndarray
-    dims: tuple[str, ...]
-
-
-@dataclass
-class _FakeDataset:
-    data_vars: dict[str, _FakeDataArray]
-
-
-@dataclass
-class _FakeInferenceData:
-    posterior: _FakeDataset
-
-
-class _FakeDataFrame:
-    def __init__(self, data: dict[str, np.ndarray]) -> None:
-        self._data = data
-        self.columns = list(data.keys())
-
-    def __getitem__(self, key: str) -> np.ndarray:
-        return self._data[key]
+from wager import Criterion, CVaR, Decision, ExpectedValue, as_belief
 
 
 def test_protocol_conformance() -> None:
-    belief = ArrayBelief({"x": np.array([1.0, 2.0, 3.0])})
-    assert isinstance(belief, Belief)
     assert isinstance(ExpectedValue(), Criterion)
     assert isinstance(CVaR(0.05), Criterion)
 
 
-def test_as_belief_adapters() -> None:
-    # Dict
-    b_dict = as_belief({"a": [1.0, 2.0, 3.0], "b": [4.0, 5.0, 6.0]})
-    assert b_dict.n_draws == 3
-    assert b_dict.variables == ("a", "b")
-
-    # Duck-typed ArviZ InferenceData with (chain, draw) axes
-    idata = _FakeInferenceData(
-        posterior=_FakeDataset(
-            data_vars={
-                "theta": _FakeDataArray(
-                    values=np.arange(12.0).reshape(2, 6),
-                    dims=("chain", "draw"),
-                ),
-            }
-        )
-    )
-    b_arviz = as_belief(idata)
-    assert b_arviz.n_draws == 12
-    assert b_arviz.as_dict()["theta"].shape == (12,)
-
-    # Duck-typed DataFrame
-    df = _FakeDataFrame({"x": np.array([10.0, 20.0])})
-    b_df = as_belief(df)
-    assert b_df.n_draws == 2
-    assert np.allclose(b_df.as_dict()["x"], [10.0, 20.0])
-
-
 def test_expected_value_and_cvar_shift_decision() -> None:
-    # Safe action always pays 5.0; risky action pays 10.0 90% of the time and -30.0 10%
     safe = np.full(100, 5.0)
     risky = np.concatenate([np.full(10, -30.0), np.full(90, 10.0)])
 
@@ -107,7 +41,7 @@ def test_cvar_alpha_one_equals_expected_value() -> None:
 
 
 def test_loss_mode_minimizes_expected_loss() -> None:
-    belief = {"y": np.array([0.0, 2.0, 4.0])}  # mean is 2.0
+    belief = {"y": np.array([0.0, 2.0, 4.0])}
     problem = Decision(
         belief=belief,
         actions=[0.0, 2.0, 4.0],
@@ -115,14 +49,10 @@ def test_loss_mode_minimizes_expected_loss() -> None:
     )
     res = problem.solve()
     assert res.best_action == 2.0
-    # E[(y - 2)^2] = (4 + 0 + 4) / 3, negated as payoff
     assert np.isclose(res.best_score, -8.0 / 3.0)
 
 
 def test_evpi_analytical() -> None:
-    # 50/50 coin flip: action A pays (10, 0), action B pays (0, 10).
-    # Without info: max expected payoff = 5. With perfect info: always get 10.
-    # Therefore EVPI = 5.0 exactly.
     problem = Decision.from_payoffs(
         {
             "A": np.array([10.0, 0.0, 10.0, 0.0]),

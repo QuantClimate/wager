@@ -20,7 +20,9 @@ keywords = [
 ]
 requires-python = ">=3.11"
 dependencies = [
+    "narwhals>=1.0",
     "numpy>=1.26",
+    "xarray>=2024.11",
 ]
 classifiers = [
     "Development Status :: 2 - Pre-Alpha",
