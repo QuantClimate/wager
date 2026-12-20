@@ -8,11 +8,11 @@ from typing import Any
 
 import numpy as np
 
-from wager.beliefs import as_belief
+from wager.beliefs import Belief, as_belief
 from wager.criteria import ExpectedValue
-from wager.protocols import Belief, Criterion, FloatArray
+from wager.protocols import Criterion, FloatArray
 
-PayoffFn = Callable[[Any, Mapping[str, FloatArray]], Any]
+PayoffFn = Callable[[Any, Any], Any]
 
 
 @dataclass(frozen=True)
@@ -68,7 +68,7 @@ class Decision:
             raise ValueError("Provide at least one candidate action.")
 
         resolved_belief: Belief = as_belief(belief)
-        draws = resolved_belief.as_dict()
+        draws = resolved_belief.stacked()
         fn = payoff if payoff is not None else loss
         assert fn is not None
         sign = 1.0 if payoff is not None else -1.0
@@ -76,10 +76,10 @@ class Decision:
         columns: list[FloatArray] = []
         for action in actions:
             col = np.asarray(fn(action, draws), dtype=np.float64)
-            if col.shape != (resolved_belief.n_draws,):
+            if col.shape != (resolved_belief.n_samples,):
                 raise ValueError(
                     f"Payoff/loss for action {action!r} returned shape {col.shape}, "
-                    f"expected ({resolved_belief.n_draws},)."
+                    f"expected ({resolved_belief.n_samples},)."
                 )
             columns.append(sign * col)
 
