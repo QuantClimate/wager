@@ -12,6 +12,7 @@ import xarray as xr
 from pydantic import BaseModel, ConfigDict, Field, validate_call
 
 from wager._dims import detect_sample_dims, require_finite, stack_samples
+from wager._uncertainty import criterion_uncertainty
 from wager.beliefs import Belief, as_belief
 from wager.config import Constants as C
 from wager.criteria import Criterion, CVaR, ExpectedValue, MeanCVaR
@@ -233,13 +234,21 @@ class Decision:
         expected_native = sign * np.mean(data, axis=0)
 
         best_idx = int(np.argmax(canon_vals))
+        mc_se, diff_se, ess = criterion_uncertainty(
+            active, self._payoffs, self._sample_dims, best_idx
+        )
+        diff = display_scores - display_scores[best_idx]
         action_coord = self._payoffs.coords[C.ACTION_DIM]
         table = xr.Dataset(
             {
                 "score": ((C.ACTION_DIM,), display_scores),
+                "mc_se": ((C.ACTION_DIM,), mc_se),
+                "diff": ((C.ACTION_DIM,), diff),
+                "diff_se": ((C.ACTION_DIM,), diff_se),
                 "expected": ((C.ACTION_DIM,), expected_native),
                 "expected_regret": ((C.ACTION_DIM,), expected_regret),
                 "prob_best": ((C.ACTION_DIM,), prob_best),
+                "ess": ((C.ACTION_DIM,), ess),
             },
             coords={C.ACTION_DIM: action_coord},
         )

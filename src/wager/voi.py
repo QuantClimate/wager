@@ -7,6 +7,7 @@ import xarray as xr
 from pydantic import BaseModel, ConfigDict, Field
 
 from wager._dims import stack_samples
+from wager._uncertainty import split_ess_and_mcse
 from wager.config import Constants as C
 from wager.types import Sense
 
@@ -19,14 +20,15 @@ class EVPIResult(BaseModel):
     sense: Sense
     value: float = Field(ge=0.0, allow_inf_nan=False)
     mc_se: float = Field(ge=0.0, allow_inf_nan=False)
+    ess: float = Field(gt=0.0, allow_inf_nan=False)
     expected_current: float = Field(allow_inf_nan=False)
     expected_perfect_info: float = Field(allow_inf_nan=False)
 
     def __str__(self) -> str:
         label = "payoff" if self.sense == "maximise" else "loss"
         return (
-            f"EVPI: {self.value:.4g} ± {self.mc_se:.4g} "
-            f"(current {label}: {self.expected_current:.4g}, "
+            f"EVPI: {self.value:.4g} ± {self.mc_se:.4g} (ESS={self.ess:.0f}; "
+            f"current {label}: {self.expected_current:.4g}, "
             f"perfect-info {label}: {self.expected_perfect_info:.4g})"
         )
 
@@ -42,7 +44,6 @@ def evpi(
     data = np.asarray(
         stacked.transpose(C.SAMPLE_DIM, C.ACTION_DIM).values, dtype=np.float64
     )
-    n_samples = data.shape[0]
 
     best_per_draw = np.max(data, axis=1)
     expected_by_action = np.mean(data, axis=0)
@@ -50,17 +51,15 @@ def evpi(
 
     regret_of_best = best_per_draw - data[:, best_idx]
     value = float(np.mean(regret_of_best))
-    mc_se = (
-        float(np.std(regret_of_best, ddof=1) / np.sqrt(n_samples))
-        if n_samples > 1
-        else 0.0
-    )
+    sample_shape = tuple(payoffs.sizes[d] for d in sample_dims)
+    ess, mc_se = split_ess_and_mcse(regret_of_best.reshape(sample_shape))
 
     sign = 1.0 if sense == "maximise" else -1.0
     return EVPIResult(
         sense=sense,
         value=value,
         mc_se=mc_se,
+        ess=ess,
         expected_current=float(sign * expected_by_action[best_idx]),
         expected_perfect_info=float(sign * np.mean(best_per_draw)),
     )
