@@ -11,7 +11,7 @@ from wager import Criterion, CVaR, Decision, ExpectedValue, as_belief
 
 def test_protocol_conformance() -> None:
     assert isinstance(ExpectedValue(), Criterion)
-    assert isinstance(CVaR(0.05), Criterion)
+    assert isinstance(CVaR(alpha=0.05), Criterion)
 
 
 def test_expected_value_and_cvar_shift_decision() -> None:
@@ -34,9 +34,12 @@ def test_expected_value_and_cvar_shift_decision() -> None:
 def test_cvar_alpha_one_equals_expected_value() -> None:
     rng = np.random.default_rng(0)
     payoffs = rng.normal(size=(500, 3))
+    problem = Decision.from_payoffs(
+        {"a": payoffs[:, 0], "b": payoffs[:, 1], "c": payoffs[:, 2]}
+    )
     np.testing.assert_allclose(
-        CVaR(alpha=1.0).score(payoffs),
-        ExpectedValue().score(payoffs),
+        problem.solve(CVaR(alpha=1.0)).scores,
+        problem.solve(ExpectedValue()).scores,
     )
 
 
@@ -70,8 +73,8 @@ def test_custom_criterion_protocol() -> None:
     class WorstCase:
         name = "maximin"
 
-        def score(self, payoffs: np.ndarray) -> np.ndarray:
-            return np.min(payoffs, axis=0)
+        def score(self, payoffs):
+            return payoffs.min(dim="sample")
 
     assert isinstance(WorstCase(), Criterion)
     problem = Decision.from_payoffs({"a": [1.0, 100.0], "b": [5.0, 6.0]})

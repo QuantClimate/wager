@@ -7,10 +7,12 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+import xarray as xr
 
 from wager.beliefs import Belief, as_belief
-from wager.criteria import ExpectedValue
-from wager.protocols import Criterion, FloatArray
+from wager.config import Constants as C
+from wager.criteria import Criterion, ExpectedValue
+from wager.types import FloatArray
 
 PayoffFn = Callable[[Any, Any], Any]
 
@@ -138,7 +140,18 @@ class Decision:
     def solve(self, criterion: Criterion | None = None) -> DecisionResult:
         """Evaluate all actions under ``criterion`` (defaults to ExpectedValue)."""
         active: Criterion = ExpectedValue() if criterion is None else criterion
-        scores = np.asarray(active.score(self._payoffs), dtype=np.float64)
+        if not isinstance(active, Criterion):
+            raise TypeError(
+                f"Expected a Criterion, got {type(active).__name__!r}. "
+                "Wrap callables with `wager.from_callable(...)`."
+            )
+        payoffs_da = xr.DataArray(
+            self._payoffs,
+            dims=(C.SAMPLE_DIM, "action"),
+            coords={"action": np.asarray(self._actions, dtype=object)},
+        )
+        scores_da = active.score(payoffs_da)
+        scores = np.asarray(scores_da.values, dtype=np.float64)
         if scores.shape != (len(self._actions),):
             raise ValueError(
                 f"Criterion {active.name!r} returned shape {scores.shape}, "
