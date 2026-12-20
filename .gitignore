@@ -12,3 +12,7 @@ wheels/
 .ruff_cache/
 .coverage
 coverage.xml
+
+# Documentation build artifacts
+docs/_build/
+docs/reference/generated/

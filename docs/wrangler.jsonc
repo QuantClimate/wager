@@ -1,0 +1,12 @@
+// Cloudflare Workers static-assets config for wager docs (mirrors Impulso & GPJax).
+{
+  "name": "wager-docs",
+  "compatibility_date": "2026-09-30",
+  "workers_dev": false,
+  "preview_urls": true,
+  "routes": [{ "pattern": "wager.quantclimate.com", "custom_domain": true }],
+  "assets": {
+    "directory": "./_build/html",
+    "html_handling": "none"
+  }
+}

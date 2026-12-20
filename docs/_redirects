@@ -1,0 +1,5 @@
+# Cloudflare static-asset rules (mirrors Impulso).
+/tutorials/ / 301
+/tutorials/index.html / 301
+/ /index.html 200
+/*/ /:splat/index.html 200
