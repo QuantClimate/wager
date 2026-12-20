@@ -32,5 +32,9 @@ class _Constants:
     DEFAULT_RISK_WEIGHT: float = 0.5
     DEFAULT_CRITERION_NAME: str = "custom"
 
+    # --- Uncertainty estimation (`_uncertainty.py`) ---
+    DEFAULT_N_BOOT: int = 200
+    DEFAULT_BOOT_SEED: int = 0
+
 
 Constants: Final[_Constants] = _Constants()
