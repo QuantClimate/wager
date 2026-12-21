@@ -6,7 +6,7 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [
-    { name = "Thomas Pinder", email = "tompinder@live.co.uk" },
+    { name = "Thomas Pinder", email = "thomas@quantclimate.com" },
 ]
 keywords = [
     "bayesian",

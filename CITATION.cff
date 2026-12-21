@@ -5,7 +5,7 @@ type: software
 authors:
   - family-names: Pinder
     given-names: Thomas
-    email: tompinder@live.co.uk
+    email: thomas@quantclimate.com
 repository-code: "https://github.com/QuantClimate/wager"
 url: "https://wager.quantclimate.com/"
 abstract: >-
