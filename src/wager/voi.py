@@ -5,8 +5,10 @@ from __future__ import annotations
 import numpy as np
 import xarray as xr
 from pydantic import BaseModel, ConfigDict, Field
+from rich.console import Console, ConsoleOptions, RenderResult
 
 from wager._dims import stack_samples
+from wager._display import build_evpi_renderable, format_evpi_html, render_plain
 from wager._uncertainty import split_ess_and_mcse
 from wager.config import Constants as C
 from wager.types import Sense
@@ -24,13 +26,16 @@ class EVPIResult(BaseModel):
     expected_current: float = Field(allow_inf_nan=False)
     expected_perfect_info: float = Field(allow_inf_nan=False)
 
+    def __rich_console__(
+        self, console: Console, options: ConsoleOptions
+    ) -> RenderResult:
+        yield build_evpi_renderable(self)
+
     def __str__(self) -> str:
-        label = "payoff" if self.sense == "maximise" else "loss"
-        return (
-            f"EVPI: {self.value:.4g} ± {self.mc_se:.4g} (ESS={self.ess:.0f}; "
-            f"current {label}: {self.expected_current:.4g}, "
-            f"perfect-info {label}: {self.expected_perfect_info:.4g})"
-        )
+        return render_plain(build_evpi_renderable(self))
+
+    def _repr_html_(self) -> str:
+        return format_evpi_html(self)
 
 
 def evpi(

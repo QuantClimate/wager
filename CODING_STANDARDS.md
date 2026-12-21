@@ -29,6 +29,10 @@ Judgement-call standards for reviewing changes in `wager`. Mechanical rules (lin
 - Use **British English** across the entire repository: identifiers, `Literal` values, docstrings, error messages, tests, and prose (`maximise`/`minimise`, `normalise`, `centred`).
 - Keep `Criterion` canonical higher-is-better; expose positive-loss framing only at the `Decision` boundary.
 
+## Documentation
+
+- Rarely `print(...)` output in documentation notebooks; prefer bare expressions for rich `_repr_html_()` displays and MyST-NB's `{glue:text}` for inline computed values.
+
 ## Scope and PR discipline
 
 - Focus on clean seams, scaffolding, and composition over speculative subclasses or convenience properties.

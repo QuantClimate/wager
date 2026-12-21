@@ -31,10 +31,17 @@ class _Constants:
     DEFAULT_CVAR_ALPHA: float = 0.05
     DEFAULT_RISK_WEIGHT: float = 0.5
     DEFAULT_CRITERION_NAME: str = "custom"
+    EXPECTED_VALUE_NAME: str = "expected_value"
 
     # --- Uncertainty estimation (`_uncertainty.py`) ---
     DEFAULT_N_BOOT: int = 200
     DEFAULT_BOOT_SEED: int = 0
+
+    # --- Display & diagnostics (`_display.py`) ---
+    MIN_ESS_WARNING: float = 400.0
+    MARGIN_Z_WARNING: float = 2.0
+    DEFAULT_PLAIN_WIDTH: int = 100
+    MAX_PLAIN_WIDTH: int = 10_000
 
 
 Constants: Final[_Constants] = _Constants()

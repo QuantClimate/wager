@@ -1,0 +1,235 @@
+"""Tests for terminal (Rich) and notebook (HTML) result rendering."""
+
+from __future__ import annotations
+
+import io
+
+import numpy as np
+import xarray as xr
+from rich.console import Console
+
+from wager import CVaR, Decision, EVPIResult, ExpectedValue, MeanCVaR, from_callable
+from wager._display import _fmt_num, _fmt_se, _fmt_signed
+
+
+def _rich_ansi(obj: object) -> str:
+    buf = io.StringIO()
+    console = Console(
+        file=buf, force_terminal=True, color_system="truecolor", width=120
+    )
+    console.print(obj)
+    return buf.getvalue()
+
+
+def test_decision_result_expected_value_hides_expected_column() -> None:
+    rng = np.random.default_rng(0)
+    problem = Decision.from_payoffs(
+        {
+            "low": rng.normal(10.0, 1.0, size=600),
+            "high": rng.normal(25.0, 1.0, size=600),
+        }
+    )
+    res = problem.solve(ExpectedValue())
+
+    text = str(res)
+    assert "DecisionResult · expected_value · maximise · best: high" in text
+    assert "expected" not in text.splitlines()[1]
+    assert "* high" in text
+    assert "—" in text
+    assert "⚠" not in text
+
+    html_out = res._repr_html_()
+    assert "<table" in html_out
+    assert "<th>expected</th>" not in html_out
+    assert 'class="wager-best"' in html_out
+    assert 'class="wager-warnings"' not in html_out
+
+    ansi = _rich_ansi(res)
+    assert "\x1b[" in ansi
+    assert "high" in ansi
+
+
+def test_decision_result_non_ev_loss_shows_expected_column() -> None:
+    rng = np.random.default_rng(1)
+    problem = Decision.from_losses(
+        {
+            "risky": rng.normal(10.0, 5.0, size=600),
+            "safe": np.full(600, 12.0),
+        }
+    )
+    res = problem.solve(CVaR(alpha=0.10))
+
+    text = str(res)
+    assert "DecisionResult · cvar(0.1) · minimise · best: safe" in text
+    assert "expected" in text.splitlines()[1]
+    assert "+" in text  # positive loss diff for inferior action
+
+    html_out = res._repr_html_()
+    assert "<th>expected</th>" in html_out
+    assert "minimise" in html_out
+
+
+def test_decision_result_bootstrap_nan_ess_not_flagged_as_low() -> None:
+    rng = np.random.default_rng(2)
+    problem = Decision.from_payoffs(
+        {
+            "a": rng.normal(0.0, 1.0, size=500),
+            "b": rng.normal(5.0, 1.0, size=500),
+        }
+    )
+    median = from_callable(lambda p: p.median(dim="sample"), name="median")
+    res = problem.solve(median)
+
+    text = str(res)
+    assert "Low ESS" not in text
+    assert "—" in text
+
+    html_out = res._repr_html_()
+    assert "Low ESS" not in html_out
+    assert "wager-muted" in html_out
+
+
+def test_decision_result_unresolved_margin_and_low_ess_warnings() -> None:
+    rng = np.random.default_rng(3)
+    # 50 draws -> ESS=50 (< 400) and close means -> unresolved margin (single runner-up)
+    problem = Decision.from_payoffs(
+        {
+            "A": rng.normal(10.0, 3.0, size=50),
+            "B": rng.normal(10.1, 3.0, size=50),
+        }
+    )
+    res = problem.solve()
+    text = str(res)
+    assert "⚠ Unresolved margin: runner-up" in text
+    assert "⚠ Low ESS (< 400):" in text
+
+    html_out = res._repr_html_()
+    assert "wager-warnings" in html_out
+    assert "Unresolved margin: runner-up" in html_out
+    assert "Low ESS (&lt; 400):" in html_out
+    assert "wager-warn-val" in html_out
+
+
+def test_decision_result_multiple_unresolved_runner_ups_and_exact_tie() -> None:
+    rng = np.random.default_rng(4)
+    # Two close runner-ups within 2 SE of winner
+    base = rng.normal(10.0, 5.0, size=500)
+    problem = Decision.from_payoffs(
+        {
+            "A": base + rng.normal(0.0, 4.0, size=500),
+            "B": base + rng.normal(0.0, 4.0, size=500),
+            "C": base + rng.normal(0.0, 4.0, size=500),
+        }
+    )
+    res = problem.solve()
+    assert "2 actions within 2\u03c3" in str(res)
+
+    # Exact deterministic tie (diff == 0, diff_se == 0) must NOT warn on margin
+    tied = Decision.from_payoffs({"X": np.ones(500), "Y": np.ones(500)}).solve()
+    assert "Unresolved margin" not in str(tied)
+
+
+def test_comparison_result_diverges_and_unanimous_and_tuple_actions() -> None:
+    safe = np.full(500, 5.0)
+    risky = np.concatenate([np.full(50, -30.0), np.full(450, 10.0)])
+    div = Decision.from_payoffs({("tier", 1): safe, ("tier", 2): risky}).compare(
+        [ExpectedValue(), MeanCVaR(alpha=0.10, risk_weight=0.5), CVaR(alpha=0.10)]
+    )
+
+    text_div = str(div)
+    assert "ComparisonResult · maximise · diverges" in text_div
+    assert "('tier', 1)" in text_div
+    assert "best" in text_div
+    assert "*" in text_div
+
+    html_div = div._repr_html_()
+    assert "wager-badge-warn" in html_div
+    assert "wager-best-cell" in html_div
+    assert "<tfoot>" in html_div
+    assert "\x1b[" in _rich_ansi(div)
+
+    # Unanimous comparison
+    uni = Decision.from_payoffs(
+        {"good": np.full(500, 10.0), "bad": np.zeros(500)}
+    ).compare([ExpectedValue(), CVaR(alpha=0.10)])
+    assert "ComparisonResult · maximise · unanimous: good" in str(uni)
+    html_uni = uni._repr_html_()
+    assert "unanimous: good" in html_uni
+    assert "wager-badge-accent" in html_uni
+
+
+def test_evpi_result_payoff_loss_and_low_ess() -> None:
+    rng = np.random.default_rng(5)
+    payoff_evpi = Decision.from_payoffs(
+        {
+            "A": rng.normal(10.0, 2.0, size=600),
+            "B": rng.normal(10.0, 2.0, size=600),
+        }
+    ).evpi()
+    text = str(payoff_evpi)
+    assert "EVPI · maximise" in text
+    assert "Current payoff" in text
+    assert "Perfect-info payoff" in text
+    assert "Low ESS" not in text
+    assert 'class="wager-warnings"' not in payoff_evpi._repr_html_()
+    assert "\x1b[" in _rich_ansi(payoff_evpi)
+
+    low_loss_evpi = EVPIResult(
+        sense="minimise",
+        value=2.5,
+        mc_se=0.3,
+        ess=120.0,
+        expected_current=15.0,
+        expected_perfect_info=12.5,
+    )
+    text_low = str(low_loss_evpi)
+    assert "EVPI · minimise" in text_low
+    assert "Current loss" in text_low
+    assert "Perfect-info loss" in text_low
+    assert "⚠ Low ESS (< 400): ESS = 120" in text_low
+
+    html_low = low_loss_evpi._repr_html_()
+    assert "Current loss" in html_low
+    assert "wager-warnings" in html_low
+    assert "wager-warn-val" in html_low
+
+
+def test_html_escaping_and_rich_markup_safety() -> None:
+    evil_action = '<script>alert("x")</script> & [bold]tag[/bold]'
+    evil_crit = from_callable(
+        lambda p: p.mean(dim="sample"),
+        name='<img src=x onerror="1"> [red]crit[/red]',
+    )
+    da = xr.DataArray(
+        np.column_stack([np.linspace(1.0, 2.0, 500), np.linspace(3.0, 4.0, 500)]),
+        dims=("sample", "action"),
+        coords={"action": [evil_action, "safe"]},
+    )
+    problem = Decision.from_payoffs(da)
+    res = problem.solve(evil_crit)
+
+    # Rich must not interpret `[bold]` / `[red]` as markup; raw text survives
+    assert "[bold]tag[/bold]" in str(res)
+    assert "[red]crit[/red]" in str(res)
+
+    html_out = res._repr_html_()
+    assert "<script>" not in html_out
+    assert "<img " not in html_out
+    assert "&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;" in html_out
+    assert "&lt;img src=x onerror=&quot;1&quot;&gt;" in html_out
+
+    cmp = problem.compare({evil_crit.name: evil_crit})
+    cmp_html = cmp._repr_html_()
+    assert "<script>" not in cmp_html
+    assert "<img " not in cmp_html
+    assert "[red]crit[/red]" in str(cmp)
+
+
+def test_numeric_formatters_handle_negative_zero_and_nan() -> None:
+    assert _fmt_num(-0.0) == "0"
+    assert _fmt_num(float("nan")) == "—"
+    assert _fmt_se(-0.0) == "0"
+    assert _fmt_se(float("nan")) == "—"
+    assert _fmt_signed(-0.0) == "0"
+    assert _fmt_signed(1.5) == "+1.5"
+    assert _fmt_signed(-1.5) == "-1.5"

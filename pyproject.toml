@@ -25,6 +25,7 @@ dependencies = [
     "narwhals>=1.15",
     "numpy>=2.0",
     "pydantic>=2.10",
+    "rich>=13.9",
     "scipy>=1.16",
     "xarray>=2024.11",
 ]
