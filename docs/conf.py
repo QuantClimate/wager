@@ -3,6 +3,16 @@
 from __future__ import annotations
 
 import os
+from collections import Counter
+from dataclasses import dataclass, field
+
+import pybtex.plugin
+import sphinxcontrib.bibtex.plugin
+from pybtex.style.formatting.alpha import Style as AlphaStyle
+from pybtex.style.labels import BaseLabelStyle
+from sphinxcontrib.bibtex.style.names.last import LastNameStyle
+from sphinxcontrib.bibtex.style.referencing import BracketStyle
+from sphinxcontrib.bibtex.style.referencing.author_year import AuthorYearReferenceStyle
 
 # -- Project information -----------------------------------------------------
 project = "wager"
@@ -87,9 +97,85 @@ numfig = True
 math_eqref_format = "Eq. {number}"
 math_numfig = False
 
+
 # -- Citations (sphinxcontrib-bibtex) ----------------------------------------
+def _round_brackets() -> BracketStyle:
+    return BracketStyle(left="(", right=")")
+
+
+@dataclass
+class _RoundAuthorYearReferenceStyle(AuthorYearReferenceStyle):
+    """Author-year citations with round parentheses instead of square brackets."""
+
+    bracket_parenthetical: BracketStyle = field(default_factory=_round_brackets)
+    bracket_textual: BracketStyle = field(default_factory=_round_brackets)
+    bracket_author: BracketStyle = field(default_factory=_round_brackets)
+    bracket_label: BracketStyle = field(default_factory=_round_brackets)
+    bracket_year: BracketStyle = field(default_factory=_round_brackets)
+
+
+class _AuthorYearLabelStyle(BaseLabelStyle):
+    """Bibliography labels formatted as 'Author, Year' (with 'et al.' for 3+)."""
+
+    _name_style = LastNameStyle()
+
+    def _surname(self, person) -> str:
+        return self._name_style.format(person).format().render_as("text")
+
+    def _format_label(self, entry) -> str:
+        persons = entry.persons.get("author") or entry.persons.get("editor")
+        if persons:
+            if len(persons) == 1:
+                who = self._surname(persons[0])
+            elif len(persons) == 2 and str(persons[1]) != "others":
+                who = f"{self._surname(persons[0])} and {self._surname(persons[1])}"
+            else:
+                who = f"{self._surname(persons[0])} et al."
+        else:
+            who = entry.fields.get("key") or entry.key
+        year = entry.fields.get("year", "n.d.")
+        return f"{who}, {year}"
+
+    def format_labels(self, sorted_entries):
+        labels = [self._format_label(entry) for entry in sorted_entries]
+        counts = Counter(labels)
+        seen: Counter[str] = Counter()
+        for label in labels:
+            if counts[label] == 1:
+                yield label
+            else:
+                yield f"{label}{chr(ord('a') + seen[label])}"
+                seen[label] += 1
+
+
+class _AuthorYearBibStyle(AlphaStyle):
+    """Alphabetical bibliography style with author-year entry labels."""
+
+    default_label_style = "author_year"
+
+
+pybtex.plugin.register_plugin(
+    "pybtex.style.labels",
+    "author_year",
+    _AuthorYearLabelStyle,
+    force=True,
+)
+pybtex.plugin.register_plugin(
+    "pybtex.style.formatting",
+    "author_year",
+    _AuthorYearBibStyle,
+    force=True,
+)
+sphinxcontrib.bibtex.plugin.register_plugin(
+    "sphinxcontrib.bibtex.style.referencing",
+    "author_year_round",
+    _RoundAuthorYearReferenceStyle,
+    force=True,
+)
+
 bibtex_bibfiles = ["refs.bib"]
-bibtex_reference_style = "author_year"
+bibtex_default_style = "author_year"
+bibtex_reference_style = "author_year_round"
 
 # -- sphinx-codeautolink -----------------------------------------------------
 codeautolink_autodoc_inject = True
