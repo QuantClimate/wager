@@ -15,6 +15,7 @@ from wager.criteria import (
     from_callable,
 )
 from wager.decision import ComparisonResult, Constraint, Decision, DecisionResult
+from wager.smoothers import PenalisedSpline, Smoother
 from wager.voi import EVPIResult
 
 __all__ = [
@@ -31,6 +32,8 @@ __all__ = [
     "EVPIResult",
     "ExpectedValue",
     "MeanCVaR",
+    "PenalisedSpline",
+    "Smoother",
     "ThresholdProbability",
     "from_callable",
 ]

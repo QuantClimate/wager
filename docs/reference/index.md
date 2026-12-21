@@ -22,4 +22,6 @@
    DecisionResult
    ComparisonResult
    EVPIResult
+   Smoother
+   PenalisedSpline
 ```
