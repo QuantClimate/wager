@@ -14,7 +14,9 @@
    CVaR
    MeanCVaR
    CARA
+   ThresholdProbability
    from_callable
+   Constraint
    Decision
    DecisionResult
    ComparisonResult

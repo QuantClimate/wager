@@ -9,7 +9,15 @@ import xarray as xr
 from qc_core import COLORS
 from rich.console import Console
 
-from wager import CVaR, Decision, EVPIResult, ExpectedValue, MeanCVaR, from_callable
+from wager import (
+    Constraint,
+    CVaR,
+    Decision,
+    EVPIResult,
+    ExpectedValue,
+    MeanCVaR,
+    from_callable,
+)
 from wager._display import _HTML_STYLE, _fmt_num, _fmt_se, _fmt_signed
 
 
@@ -239,3 +247,48 @@ def test_numeric_formatters_handle_negative_zero_and_nan() -> None:
 def test_html_style_injects_qc_core_palette() -> None:
     assert COLORS.oxblood in _HTML_STYLE
     assert COLORS.warning in _HTML_STYLE
+
+
+def test_decision_and_comparison_display_with_constraints() -> None:
+    rng = np.random.default_rng(17)
+    # Infeasible action has nearly identical EV (within 2 sigma) to feasible winner,
+    # so it must NOT trigger an "Unresolved margin" warning.
+    safe = rng.normal(10.0, 1.0, size=600)
+    risky_infeasible = np.concatenate([np.full(60, -20.0), rng.normal(13.5, 1.0, 540)])
+    problem = Decision.from_payoffs({"safe": safe, "risky": risky_infeasible})
+    constraints = [Constraint(CVaR(alpha=0.10), lower=0.0)]
+
+    # Unconstrained renders without feasible column
+    unconstrained = problem.solve()
+    assert "feasible" not in str(unconstrained)
+    assert "<th>feasible</th>" not in unconstrained._repr_html_()
+
+    res = problem.solve(ExpectedValue(), constraints=constraints)
+    text = str(res)
+    assert "feasible" in text
+    assert "yes" in text
+    assert "no" in text
+    assert "Unresolved margin" not in text
+
+    html_out = res._repr_html_()
+    assert "<th>feasible</th>" in html_out
+    assert 'class="wager-infeasible"' in html_out
+    assert "<td>yes</td>" in html_out
+    assert "<td>no</td>" in html_out
+
+    ansi = _rich_ansi(res)
+    assert "\x1b[" in ansi
+    assert "feasible" in ansi
+
+    cmp = problem.compare([ExpectedValue(), CVaR(alpha=0.10)], constraints=constraints)
+    cmp_text = str(cmp)
+    assert "feasible" in cmp_text
+    assert "yes" in cmp_text
+    assert "no" in cmp_text
+
+    cmp_html = cmp._repr_html_()
+    assert "<th>feasible</th>" in cmp_html
+    assert 'class="wager-infeasible"' in cmp_html
+    assert "<td>yes</td>" in cmp_html
+    assert "<td>no</td>" in cmp_html
+    assert "\x1b[" in _rich_ansi(cmp)

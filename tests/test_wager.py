@@ -12,10 +12,12 @@ import wager
 from wager import (
     CARA,
     Belief,
+    Constraint,
     CVaR,
     Decision,
     ExpectedValue,
     MeanCVaR,
+    ThresholdProbability,
     from_callable,
 )
 
@@ -160,3 +162,179 @@ def test_from_callable_and_validation_errors() -> None:
 
 def test_version_exposed() -> None:
     assert wager.__version__ == "0.0.1"
+
+
+def test_threshold_probability_payoff_and_loss_framing() -> None:
+    # Payoff mode: P(Y >= 5.0)
+    payoff_prob = Decision.from_payoffs(
+        {
+            "steady": np.array([5.0, 5.0, 5.0, 5.0]),  # P(Y >= 5) = 1.0
+            "volatile": np.array([0.0, 4.9, 5.0, 20.0]),  # P(Y >= 5) = 0.5
+        }
+    )
+    res_p = payoff_prob.solve(ThresholdProbability(threshold=5.0))
+    assert res_p.sense == "maximise"
+    assert res_p.criterion == "threshold_prob(5)"
+    assert res_p.best_action == "steady"
+    assert np.isclose(res_p.best_score, 1.0)
+    assert np.isclose(float(res_p.table["score"].sel(action="volatile")), 0.5)
+    assert np.isclose(float(res_p.table["diff"].sel(action="volatile")), -0.5)
+    assert "feasible" not in res_p.table
+
+    # Loss mode: P(loss > 100.0) in [0, 1], lower is better, equality is non-breach
+    loss_prob = Decision.from_losses(
+        {
+            "buffered": np.array([80.0, 90.0, 100.0, 120.0]),  # P(L > 100) = 0.25
+            "exposed": np.array([50.0, 101.0, 150.0, 200.0]),  # P(L > 100) = 0.75
+        }
+    )
+    res_l = loss_prob.solve(ThresholdProbability(threshold=100.0))
+    assert res_l.sense == "minimise"
+    assert res_l.criterion == "threshold_prob(100)"
+    assert res_l.best_action == "buffered"
+    assert np.isclose(res_l.best_score, 0.25)
+    assert np.isclose(float(res_l.table["score"].sel(action="exposed")), 0.75)
+    assert np.isclose(float(res_l.table["diff"].sel(action="exposed")), 0.5)
+    assert np.isclose(float(res_l.table["diff"].sel(action="buffered")), 0.0)
+    assert float(res_l.table["diff_se"].sel(action="buffered")) == 0.0
+
+    # Zero threshold under loss framing
+    res_zero = Decision.from_losses(
+        {"a": np.array([-1.0, 0.0, 0.0, 1.0]), "b": np.array([1.0, 2.0, 3.0, 4.0])}
+    ).solve(ThresholdProbability())
+    assert res_zero.best_action == "a"
+    assert np.isclose(res_zero.best_score, 0.25)
+    assert np.isclose(float(res_zero.table["score"].sel(action="b")), 1.0)
+
+    # Works cleanly inside compare() on loss framing
+    cmp = loss_prob.compare([ExpectedValue(), ThresholdProbability(threshold=100.0)])
+    assert cmp.winners["threshold_prob(100)"] == "buffered"
+    assert "feasible" not in cmp.table
+
+
+def test_constraint_validation_and_names() -> None:
+    c_low = Constraint(CVaR(alpha=0.05), lower=-100.0)
+    assert c_low.name == "cvar(0.05) >= -100"
+
+    c_high = Constraint(criterion=ThresholdProbability(threshold=100.0), upper=0.05)
+    assert c_high.name == "threshold_prob(100) <= 0.05"
+
+    c_both = Constraint(ExpectedValue(), lower=0.0, upper=10.0)
+    assert c_both.name == "0 <= expected_value <= 10"
+
+    c_eq = Constraint(ExpectedValue(), lower=5.0, upper=5.0)
+    assert c_eq.lower == 5.0
+    assert c_eq.upper == 5.0
+
+    with pytest.raises(ValidationError, match="lower"):
+        Constraint(CVaR(alpha=0.05))
+    with pytest.raises(ValidationError, match="exceeds"):
+        Constraint(CVaR(alpha=0.05), lower=10.0, upper=5.0)
+    with pytest.raises(ValidationError):
+        Constraint(CVaR(alpha=0.05), lower=float("nan"))
+    with pytest.raises(ValidationError):
+        Constraint(CVaR(alpha=0.05), upper=float("inf"))
+    with pytest.raises(ValidationError):
+        Constraint("not_a_criterion", lower=0.0)  # ty: ignore[invalid-argument-type]
+    with pytest.raises(TypeError):
+        Constraint(CVaR(alpha=0.05), -100.0)  # ty: ignore[too-many-positional-arguments]
+    with pytest.raises(ValidationError):
+        c_low.lower = 0.0
+
+
+def test_constrained_solve_and_compare_payoffs_and_losses() -> None:
+    # Payoff framing: risky has highest EV (6.0) but CVaR(0.10) = -30.0
+    safe = np.full(100, 5.0)
+    moderate = np.concatenate([np.full(10, -5.0), np.full(90, 7.0)])  # EV=5.8, CVaR=-5
+    risky = np.concatenate([np.full(10, -30.0), np.full(90, 10.0)])  # EV=6.0, CVaR=-30
+    payoff_problem = Decision.from_payoffs(
+        {"safe": safe, "moderate": moderate, "risky": risky}
+    )
+
+    # Exact boundary equality (lower=-5.0) keeps moderate feasible
+    res = payoff_problem.solve(
+        ExpectedValue(), constraints=[Constraint(CVaR(alpha=0.10), lower=-5.0)]
+    )
+    assert res.best_action == "moderate"
+    assert np.isclose(res.best_score, 5.8)
+    assert list(res.table["feasible"].values) == [True, True, False]
+    assert np.isclose(float(res.table["diff"].sel(action="moderate")), 0.0)
+    assert np.isclose(float(res.table["diff"].sel(action="risky")), 0.2)
+    assert float(res.table["diff_se"].sel(action="moderate")) == 0.0
+    assert float(res.table["diff_se"].sel(action="risky")) > 0.0
+
+    # Two-sided bound filters both extremes
+    res_band = payoff_problem.solve(
+        ExpectedValue(),
+        constraints=[Constraint(ExpectedValue(), lower=5.5, upper=5.9)],
+    )
+    assert res_band.best_action == "moderate"
+    assert list(res_band.table["feasible"].values) == [False, True, False]
+
+    # Loss framing with CVaR + ThresholdProbability breach cap
+    # cheap_risky: E[L]=6.8, CVaR_0.1=50, P(L > 20)=0.10
+    # balanced:    E[L]=8.5, CVaR_0.1=15, P(L > 20)=0.00
+    # pricey_safe: E[L]=12.0, CVaR_0.1=12, P(L > 20)=0.00
+    cheap_risky = np.concatenate([np.full(90, 2.0), np.full(10, 50.0)])
+    balanced = np.concatenate([np.full(90, 7.777777777777778), np.full(10, 15.0)])
+    pricey_safe = np.full(100, 12.0)
+    loss_problem = Decision.from_losses(
+        {
+            "cheap_risky": cheap_risky,
+            "balanced": balanced,
+            "pricey_safe": pricey_safe,
+        }
+    )
+
+    loss_constraints = [
+        Constraint(CVaR(alpha=0.10), upper=20.0),
+        Constraint(ThresholdProbability(threshold=20.0), upper=0.05),
+    ]
+    res_loss = loss_problem.solve(ExpectedValue(), constraints=loss_constraints)
+    assert res_loss.best_action == "balanced"
+    assert list(res_loss.table["feasible"].values) == [False, True, True]
+
+    # compare() threads constraints to all criteria
+    cmp = loss_problem.compare(
+        [ExpectedValue(), CVaR(alpha=0.10)], constraints=loss_constraints
+    )
+    assert cmp.winners["expected_value"] == "balanced"
+    assert cmp.winners["cvar(0.1)"] == "pricey_safe"
+    assert "feasible" in cmp.table
+    assert list(cmp.table["feasible"].sel(criterion="expected_value").values) == [
+        False,
+        True,
+        True,
+    ]
+
+    # Single infeasible constraint alongside a non-binding one lists only violated
+    with pytest.raises(
+        ValueError, match=r"No feasible action.*cvar\(0\.1\) <= 5"
+    ) as ei:
+        loss_problem.solve(
+            ExpectedValue(),
+            constraints=[
+                Constraint(ExpectedValue(), upper=100.0),
+                Constraint(CVaR(alpha=0.10), upper=5.0),
+            ],
+        )
+    assert "expected_value <= 100" not in str(ei.value)
+
+    # Jointly infeasible constraints list all constraints that eliminated actions
+    with pytest.raises(
+        ValueError,
+        match=r"No feasible action.*expected_value <= 7.*threshold_prob\(20\) <= 0\.05",
+    ):
+        loss_problem.compare(
+            [ExpectedValue()],
+            constraints=[
+                Constraint(ExpectedValue(), upper=7.0),
+                Constraint(ThresholdProbability(threshold=20.0), upper=0.05),
+            ],
+        )
+
+    # Boundary validation rejects invalid constraint items
+    with pytest.raises(ValidationError):
+        loss_problem.solve(constraints=["invalid"])  # ty: ignore[invalid-argument-type]
+    with pytest.raises(ValidationError):
+        loss_problem.compare(constraints=["invalid"])  # ty: ignore[invalid-argument-type]
