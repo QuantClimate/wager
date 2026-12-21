@@ -23,6 +23,7 @@
    ComparisonResult
    EVPIResult
    EVPPIResult
+   EVSIResult
    Smoother
    PenalisedSpline
 ```

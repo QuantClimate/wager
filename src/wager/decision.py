@@ -31,8 +31,14 @@ from wager.criteria import (
     MeanCVaR,
 )
 from wager.smoothers import Smoother
-from wager.types import OutcomeFn, PrecomputedOutcomes, Sense
-from wager.voi import EVPIResult, EVPPIResult, evpi, evppi
+from wager.types import (
+    OutcomeFn,
+    PrecomputedOutcomes,
+    Sense,
+    StudyData,
+    StudySimulator,
+)
+from wager.voi import EVPIResult, EVPPIResult, EVSIResult, evpi, evppi, evsi
 
 _RESULT_CONFIG = ConfigDict(frozen=True, extra="forbid", arbitrary_types_allowed=True)
 _BOUNDARY_CONFIG = ConfigDict(arbitrary_types_allowed=True)
@@ -436,6 +442,68 @@ class Decision:
             self._belief,
             params,
             sample_dims=self._sample_dims,
+            sense=self._sense,
+            smoother=smoother,
+            n_folds=n_folds,
+        )
+
+    @validate_call(config=_BOUNDARY_CONFIG)
+    def evsi(
+        self,
+        *,
+        data: StudyData | None = None,
+        simulate: StudySimulator | None = None,
+        seed: int | np.random.Generator | None = None,
+        cost: float | None = None,
+        smoother: Smoother | None = None,
+        n_folds: int = C.DEFAULT_CV_FOLDS,
+    ) -> EVSIResult:
+        """Compute Expected Value of Sample Information (and optional ENBS).
+
+        Estimates the expected gain from observing finite, noisy data from a
+        proposed study before acting, using chain-aware cross-fitted
+        conditional-expectation regression under :class:`ExpectedValue`.
+        Provide either pre-simulated study summaries via ``data`` or a
+        simulator callable via ``simulate``.
+
+        Args:
+            data: Pre-simulated study summary statistics aligned with
+                ``self.sample_dims`` (``xarray.DataArray``, ``xarray.Dataset``,
+                or ``numpy.ndarray``). Mutually exclusive with ``simulate``.
+            simulate: Callable ``(dataset, rng) -> StudyData`` generating
+                synthetic study summaries per posterior draw from
+                ``self.belief.dataset``. Mutually exclusive with ``data``.
+            seed: Optional integer seed or :class:`numpy.random.Generator` used
+                with ``simulate``. Not permitted with ``data``.
+            cost: Optional non-negative study cost in the decision's native
+                outcome units. When given, reports Expected Net Benefit of
+                Sampling (``net_benefit = value - cost``).
+            smoother: Conditional-expectation estimator implementing
+                :class:`Smoother`. Defaults to :class:`PenalisedSpline`.
+            n_folds: Number of contiguous folds used on flat or single-chain
+                draws (multi-chain MCMC draws always split by chain).
+
+        Returns:
+            An :class:`EVSIResult` containing the unclamped cross-fitted EVSI
+            estimate, optional ``net_benefit`` (ENBS), paired Monte Carlo
+            standard error, effective sample size, and per-action out-of-fold
+            ``R²`` diagnostics.
+
+        Raises:
+            ValueError: If neither or both of ``data`` and ``simulate`` are
+                given, if ``seed`` is passed with ``data``, if ``simulate`` is
+                used without an attached :class:`Belief`, if ``cost`` is
+                negative or non-finite, or if study summaries are invalid.
+            TypeError: If ``smoother`` does not implement :class:`Smoother`.
+        """
+        return evsi(
+            self._payoffs,
+            sample_dims=self._sample_dims,
+            data=data,
+            simulate=simulate,
+            belief=self._belief,
+            seed=seed,
+            cost=cost,
             sense=self._sense,
             smoother=smoother,
             n_folds=n_folds,

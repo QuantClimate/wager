@@ -18,7 +18,7 @@ from wager.config import Constants as C
 
 if TYPE_CHECKING:
     from wager.decision import ComparisonResult, DecisionResult
-    from wager.voi import EVPIResult, EVPPIResult
+    from wager.voi import EVPIResult, EVPPIResult, EVSIResult
 
 
 _HTML_STYLE = f"""<style>
@@ -198,7 +198,7 @@ def _evpi_warnings(result: EVPIResult) -> tuple[str, ...]:
     return ()
 
 
-def _evppi_warnings(result: EVPPIResult) -> tuple[str, ...]:
+def _evppi_warnings(result: EVPPIResult | EVSIResult) -> tuple[str, ...]:
     warnings: list[str] = []
     if _is_low_ess(result.ess):
         warnings.append(
@@ -215,7 +215,7 @@ def _evppi_warnings(result: EVPPIResult) -> tuple[str, ...]:
     return tuple(warnings)
 
 
-def _fmt_r_squared_summary(result: EVPPIResult) -> str:
+def _fmt_r_squared_summary(result: EVPPIResult | EVSIResult) -> str:
     actions = list(result.r_squared.coords[C.ACTION_DIM].values)
     vals = np.asarray(result.r_squared.values, dtype=np.float64)
     finite = [
@@ -782,6 +782,113 @@ def format_evppi_html(result: EVPPIResult) -> str:
         ("Smoother", f'<span class="wager-muted">{_esc(smoother_txt)}</span>'),
         ("OOF R²", _esc(_fmt_r_squared_summary(result))),
     ]
+    body = "".join(
+        f'<tr><td class="wager-evpi-key">{_esc(k)}</td><td>{v}</td></tr>'
+        for k, v in rows
+    )
+    return (
+        f'<div class="wager-result">{_HTML_STYLE}{header_html}'
+        f'<div class="wager-scroll"><table class="wager-evpi-table">'
+        f"<tbody>{body}</tbody></table></div>"
+        f"{_warnings_html(_evppi_warnings(result))}</div>"
+    )
+
+
+def build_evsi_renderable(result: EVSIResult) -> Group:
+    """Build Rich renderable for :class:`wager.EVSIResult`."""
+    label = "payoff" if result.sense == "maximise" else "loss"
+    header = Text.assemble(
+        ("EVSI", "bold"),
+        (" · ", "dim"),
+        (result.sense, ""),
+    )
+
+    table = Table(
+        box=None,
+        show_header=False,
+        show_edge=False,
+        pad_edge=False,
+        padding=(0, 2, 0, 0),
+        expand=False,
+    )
+    table.add_column("metric", justify="left", no_wrap=True, style="dim")
+    table.add_column("value", justify="right", no_wrap=True)
+
+    table.add_row(
+        Text("EVSI", style="bold"),
+        _rich_val_se(_fmt_num(result.value), _fmt_se(result.mc_se), bold=True),
+    )
+    if result.cost is not None and result.net_benefit is not None:
+        table.add_row("Study cost", Text(_fmt_num(result.cost)))
+        enbs_style = "bold green" if result.net_benefit > 0.0 else "yellow"
+        table.add_row(
+            Text("ENBS", style="bold"),
+            Text.assemble(
+                (_fmt_signed(result.net_benefit), enbs_style),
+                (f" ± {_fmt_se(result.mc_se)}", "dim"),
+            ),
+        )
+    table.add_row(f"Current {label}", Text(_fmt_num(result.current_score)))
+    table.add_row(f"Sample-info {label}", Text(_fmt_num(result.sample_info_score)))
+    ess_style = (
+        "yellow"
+        if _is_low_ess(result.ess)
+        else ("dim" if not np.isfinite(result.ess) else "")
+    )
+    table.add_row("ESS", Text(_fmt_ess(result.ess), style=ess_style))
+    table.add_row(
+        "Smoother",
+        Text(f"{result.smoother} ({result.n_folds} folds)", style="dim"),
+    )
+    table.add_row("OOF R²", Text(_fmt_r_squared_summary(result)))
+
+    card = Panel.fit(
+        table,
+        title=header,
+        title_align="left",
+        box=box.ROUNDED,
+        border_style="dim",
+        padding=(0, 1),
+    )
+    parts: list[RenderableType] = [
+        card,
+        *_warning_renderables(_evppi_warnings(result)),
+    ]
+    return Group(*parts)
+
+
+def format_evsi_html(result: EVSIResult) -> str:
+    """Render :class:`wager.EVSIResult` as self-contained semantic HTML."""
+    label = "payoff" if result.sense == "maximise" else "loss"
+    header_html = (
+        '<div class="wager-header">'
+        '<span class="wager-title">EVSI</span>'
+        f'<span class="wager-badge">{_esc(result.sense)}</span>'
+        "</div>"
+    )
+    ess_str = _esc(_fmt_ess(result.ess))
+    if _is_low_ess(result.ess):
+        ess_td = f'<span class="wager-warn-val">{ess_str}</span>'
+    elif not np.isfinite(result.ess):
+        ess_td = f'<span class="wager-muted">{ess_str}</span>'
+    else:
+        ess_td = ess_str
+    evsi_val = _html_val_se(_fmt_num(result.value), _fmt_se(result.mc_se))
+    smoother_txt = f"{result.smoother} ({result.n_folds} folds)"
+    rows: list[tuple[str, str]] = [("EVSI", f"<strong>{evsi_val}</strong>")]
+    if result.cost is not None and result.net_benefit is not None:
+        enbs_html = _html_val_se(_fmt_signed(result.net_benefit), _fmt_se(result.mc_se))
+        rows.append(("Study cost", _esc(_fmt_num(result.cost))))
+        rows.append(("ENBS", f"<strong>{enbs_html}</strong>"))
+    rows.extend(
+        [
+            (f"Current {label}", _esc(_fmt_num(result.current_score))),
+            (f"Sample-info {label}", _esc(_fmt_num(result.sample_info_score))),
+            ("ESS", ess_td),
+            ("Smoother", f'<span class="wager-muted">{_esc(smoother_txt)}</span>'),
+            ("OOF R²", _esc(_fmt_r_squared_summary(result))),
+        ]
+    )
     body = "".join(
         f'<tr><td class="wager-evpi-key">{_esc(k)}</td><td>{v}</td></tr>'
         for k, v in rows

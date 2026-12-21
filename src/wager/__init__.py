@@ -16,7 +16,7 @@ from wager.criteria import (
 )
 from wager.decision import ComparisonResult, Constraint, Decision, DecisionResult
 from wager.smoothers import PenalisedSpline, Smoother
-from wager.voi import EVPIResult, EVPPIResult
+from wager.voi import EVPIResult, EVPPIResult, EVSIResult
 
 __all__ = [
     "CARA",
@@ -31,6 +31,7 @@ __all__ = [
     "DifferentiableCriterion",
     "EVPIResult",
     "EVPPIResult",
+    "EVSIResult",
     "ExpectedValue",
     "MeanCVaR",
     "PenalisedSpline",
