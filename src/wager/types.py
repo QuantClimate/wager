@@ -14,6 +14,8 @@ XArrayT = TypeVar("XArrayT", xr.Dataset, xr.DataArray)
 CriterionFn = Callable[[xr.DataArray], xr.DataArray]
 OutcomeFn = Callable[[Any, xr.Dataset], Any]
 PrecomputedOutcomes = xr.DataArray | Mapping[Any, Any]
+StudyData = xr.DataArray | xr.Dataset | np.ndarray
+StudySimulator = Callable[[xr.Dataset, np.random.Generator], StudyData]
 Sense = Literal["maximise", "minimise"]
 
 __all__ = [
@@ -22,5 +24,7 @@ __all__ = [
     "OutcomeFn",
     "PrecomputedOutcomes",
     "Sense",
+    "StudyData",
+    "StudySimulator",
     "XArrayT",
 ]

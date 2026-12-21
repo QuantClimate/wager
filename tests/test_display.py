@@ -16,6 +16,7 @@ from wager import (
     Decision,
     EVPIResult,
     EVPPIResult,
+    EVSIResult,
     ExpectedValue,
     MeanCVaR,
     from_callable,
@@ -387,3 +388,71 @@ def test_evppi_result_display_warnings_and_r_squared_formats() -> None:
     nan_html = nan_res._repr_html_()
     assert "wager-muted" in nan_html
     assert 'class="wager-warnings"' not in nan_html
+
+
+def test_evsi_result_display_with_and_without_enbs() -> None:
+    r2 = xr.DataArray([0.4, 0.7], dims=("action",), coords={"action": ["a", "b"]})
+    pos_enbs = EVSIResult(
+        sense="maximise",
+        smoother="penalised_spline(k=10)",
+        value=2.5,
+        mc_se=0.15,
+        ess=800.0,
+        current_score=10.0,
+        sample_info_score=12.5,
+        cost=1.0,
+        net_benefit=1.5,
+        r_squared=r2,
+        n_folds=4,
+        n_features=1,
+    )
+    text = str(pos_enbs)
+    assert "EVSI · maximise" in text
+    assert "Study cost" in text
+    assert "ENBS" in text
+    assert "+1.5" in text
+    assert "Sample-info payoff" in text
+    assert "Low ESS" not in text
+    assert "\x1b[" in _rich_ansi(pos_enbs)
+    html_out = pos_enbs._repr_html_()
+    assert "ENBS" in html_out
+    assert "Study cost" in html_out
+    assert 'class="wager-warnings"' not in html_out
+
+    # Negative ENBS + loss framing + low ESS + NaN ESS branch
+    neg_loss = EVSIResult(
+        sense="minimise",
+        smoother="penalised_spline(k=10)",
+        value=0.4,
+        mc_se=0.1,
+        ess=120.0,
+        current_score=20.0,
+        sample_info_score=19.6,
+        cost=1.0,
+        net_benefit=-0.6,
+        r_squared=r2,
+        n_folds=4,
+        n_features=2,
+    )
+    neg_text = str(neg_loss)
+    assert "EVSI · minimise" in neg_text
+    assert "-0.6" in neg_text
+    assert "Sample-info loss" in neg_text
+    assert "Low ESS (< 400): ESS = 120" in neg_text
+    assert "wager-warn-val" in neg_loss._repr_html_()
+
+    no_cost_nan = EVSIResult(
+        sense="maximise",
+        smoother="custom",
+        value=0.8,
+        mc_se=0.1,
+        ess=float("nan"),
+        current_score=5.0,
+        sample_info_score=5.8,
+        r_squared=r2,
+        n_folds=5,
+        n_features=1,
+    )
+    assert "Study cost" not in str(no_cost_nan)
+    assert "ENBS" not in str(no_cost_nan)
+    assert "wager-muted" in no_cost_nan._repr_html_()
