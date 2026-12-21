@@ -1,0 +1,41 @@
+version: 2
+
+updates:
+  # Python dependencies: pyproject.toml + uv.lock.
+  # Use the `uv` ecosystem so uv.lock stays in sync with pyproject.toml for
+  # `uv sync --locked` in CI.
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "05:00" # UTC
+    groups:
+      linters:
+        patterns:
+          - "ruff"
+          - "ty"
+      python:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "ruff"
+          - "ty"
+    versioning-strategy: "increase-if-necessary"
+    commit-message:
+      prefix: "build"
+      include: "scope"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "05:00" # UTC
+    groups:
+      actions:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "build"
+      include: "scope"

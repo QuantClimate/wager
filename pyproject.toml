@@ -6,17 +6,25 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [
-    { name = "Thomas Pinder", email = "tompinder@live.co.uk" },
+    { name = "Thomas Pinder", email = "thomas@quantclimate.com" },
 ]
 keywords = [
     "bayesian",
+    "bayesian-decision-theory",
     "decision-theory",
     "decision-analysis",
     "value-of-information",
     "evpi",
     "cvar",
+    "expected-shortfall",
+    "risk-measures",
+    "utility-theory",
     "uncertainty",
     "risk",
+    "mcmc",
+    "monte-carlo",
+    "xarray",
+    "probabilistic-programming",
 ]
 requires-python = ">=3.12"
 dependencies = [
@@ -35,23 +43,32 @@ classifiers = [
     "Intended Audience :: Developers",
     "Intended Audience :: Financial and Insurance Industry",
     "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
     "Programming Language :: Python",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: Implementation :: CPython",
     "Topic :: Scientific/Engineering",
     "Topic :: Scientific/Engineering :: Mathematics",
     "Topic :: Software Development :: Libraries :: Python Modules",
+    "Typing :: Typed",
 ]
 
 [project.urls]
-Homepage = "https://github.com/QuantClimate/wager"
+Homepage = "https://wager.quantclimate.com/"
+Documentation = "https://wager.quantclimate.com/"
 Repository = "https://github.com/QuantClimate/wager"
+Issues = "https://github.com/QuantClimate/wager/issues"
+Releases = "https://github.com/QuantClimate/wager/releases"
 
 [build-system]
 requires = ["uv_build>=0.12.1,<0.13.0"]
 build-backend = "uv_build"
+
+[tool.uv.build-backend]
+source-include = ["CITATION.cff", "tests/**"]
 
 [dependency-groups]
 dev = [
@@ -106,3 +123,9 @@ branch = true
 [tool.coverage.report]
 skip_empty = true
 show_missing = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.jupytext]
+notebook_metadata_filter = "kernelspec,jupytext,-kernelspec.path"
