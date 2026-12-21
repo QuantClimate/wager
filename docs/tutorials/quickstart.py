@@ -42,7 +42,10 @@ import wager
 # cost 6.0 to procure, so ordering too little forfeits margin of 8.0 per unit
 # whereas over-ordering incurs a sunk cost of 6.0 per unsold unit.
 #
-# Passing the `DataTree` to `wager.Belief.from_datatree` preserves the
+# In Bayesian decision theory, the distribution over unknown states is referred
+# to as the decision-maker's *belief*—here, simply the posterior-predictive
+# draws from the demand model. Passing the `DataTree` to
+# `wager.Belief.from_datatree` wraps those draws while preserving the
 # `("chain", "draw")` sampling structure together with the domain coordinate
 # `store`. The payoff function then operates directly on the named `xarray`
 # dimensions and sums net profit across both stores for each candidate order

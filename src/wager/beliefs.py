@@ -27,13 +27,17 @@ class InferenceDataLike(Protocol):
 
 @dataclass(frozen=True)
 class Belief:
-    """Posterior belief over uncertain states backed by an ``xarray.Dataset``.
+    """Distribution over uncertain states backed by an ``xarray.Dataset``.
 
-    Preserves ``('chain', 'draw')`` dims on MCMC inputs and uses ``('sample',)``
-    on flat arrays or tables, keeping all trailing domain coordinates intact.
-    Construct via the explicit classmethods (:meth:`from_dataset`,
-    :meth:`from_dataarray`, :meth:`from_datatree`, :meth:`from_inferencedata`,
-    :meth:`from_mapping`, :meth:`from_dataframe`).
+    In Bayesian decision theory, a *belief* represents the decision-maker's
+    current uncertainty over unknown states—typically posterior or
+    posterior-predictive draws from a probabilistic model, though prior draws,
+    ensemble forecasts, or simulation samples work identically. Preserves
+    ``('chain', 'draw')`` dims on MCMC inputs and uses ``('sample',)`` on flat
+    arrays or tables, keeping all trailing domain coordinates intact. Construct
+    via the explicit classmethods (:meth:`from_dataset`, :meth:`from_dataarray`,
+    :meth:`from_datatree`, :meth:`from_inferencedata`, :meth:`from_mapping`,
+    :meth:`from_dataframe`).
     """
 
     __pydantic_config__ = _BOUNDARY_CONFIG
