@@ -30,8 +30,9 @@ from wager.criteria import (
     LossFramedCriterion,
     MeanCVaR,
 )
+from wager.smoothers import Smoother
 from wager.types import OutcomeFn, PrecomputedOutcomes, Sense
-from wager.voi import EVPIResult, evpi
+from wager.voi import EVPIResult, EVPPIResult, evpi, evppi
 
 _RESULT_CONFIG = ConfigDict(frozen=True, extra="forbid", arbitrary_types_allowed=True)
 _BOUNDARY_CONFIG = ConfigDict(arbitrary_types_allowed=True)
@@ -388,6 +389,31 @@ class Decision:
             sample_dims=self._sample_dims,
             sense=self._sense,
             criterion=criterion,
+        )
+
+    @validate_call(config=_BOUNDARY_CONFIG)
+    def evppi(
+        self,
+        params: str | Sequence[str],
+        *,
+        smoother: Smoother | None = None,
+        n_folds: int = C.DEFAULT_CV_FOLDS,
+    ) -> EVPPIResult:
+        """Compute Expected Value of Partial Perfect Information for ``params``."""
+        if self._belief is None:
+            raise ValueError(
+                "Decision.evppi() requires a Belief. Construct Decision with a "
+                "Belief or pass `belief=...` to `from_payoffs`, `from_losses`, or "
+                "`from_dataframe`."
+            )
+        return evppi(
+            self._payoffs,
+            self._belief,
+            params,
+            sample_dims=self._sample_dims,
+            sense=self._sense,
+            smoother=smoother,
+            n_folds=n_folds,
         )
 
 

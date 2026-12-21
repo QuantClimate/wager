@@ -18,7 +18,7 @@ from wager.config import Constants as C
 
 if TYPE_CHECKING:
     from wager.decision import ComparisonResult, DecisionResult
-    from wager.voi import EVPIResult
+    from wager.voi import EVPIResult, EVPPIResult
 
 
 _HTML_STYLE = f"""<style>
@@ -196,6 +196,37 @@ def _evpi_warnings(result: EVPIResult) -> tuple[str, ...]:
             "Consider more posterior draws.",
         )
     return ()
+
+
+def _evppi_warnings(result: EVPPIResult) -> tuple[str, ...]:
+    warnings: list[str] = []
+    if _is_low_ess(result.ess):
+        warnings.append(
+            f"Low ESS (< {C.MIN_ESS_WARNING:g}): ESS = {_fmt_ess(result.ess)}. "
+            "Consider more posterior draws."
+        )
+    if result.n_features > C.MAX_INTERACTION_DIM and result.smoother.startswith(
+        "penalised_spline"
+    ):
+        warnings.append(
+            f"High predictor dimension ({result.n_features} features): additive "
+            "spline omits interactions; consider a custom Smoother."
+        )
+    return tuple(warnings)
+
+
+def _fmt_r_squared_summary(result: EVPPIResult) -> str:
+    actions = list(result.r_squared.coords[C.ACTION_DIM].values)
+    vals = np.asarray(result.r_squared.values, dtype=np.float64)
+    finite = [
+        (act, float(v)) for act, v in zip(actions, vals, strict=True) if np.isfinite(v)
+    ]
+    if not finite:
+        return "—"
+    if len(finite) <= 3:
+        return ", ".join(f"{act!s}: {v:.2f}" for act, v in finite)
+    r2_nums = [v for _, v in finite]
+    return f"{min(r2_nums):.2f} to {max(r2_nums):.2f}"
 
 
 def _warning_renderables(warnings: tuple[str, ...]) -> list[Text]:
@@ -664,4 +695,100 @@ def format_evpi_html(result: EVPIResult) -> str:
         f'<div class="wager-scroll"><table class="wager-evpi-table">'
         f"<tbody>{body}</tbody></table></div>"
         f"{_warnings_html(_evpi_warnings(result))}</div>"
+    )
+
+
+def build_evppi_renderable(result: EVPPIResult) -> Group:
+    """Build Rich renderable for :class:`wager.EVPPIResult`."""
+    label = "payoff" if result.sense == "maximise" else "loss"
+    params_label = ", ".join(result.params)
+    header = Text.assemble(
+        ("EVPPI", "bold"),
+        (" · ", "dim"),
+        (params_label, ""),
+        (" · ", "dim"),
+        (result.sense, ""),
+    )
+
+    table = Table(
+        box=None,
+        show_header=False,
+        show_edge=False,
+        pad_edge=False,
+        padding=(0, 2, 0, 0),
+        expand=False,
+    )
+    table.add_column("metric", justify="left", no_wrap=True, style="dim")
+    table.add_column("value", justify="right", no_wrap=True)
+
+    table.add_row(
+        Text("EVPPI", style="bold"),
+        _rich_val_se(_fmt_num(result.value), _fmt_se(result.mc_se), bold=True),
+    )
+    table.add_row(f"Current {label}", Text(_fmt_num(result.current_score)))
+    table.add_row(f"Partial-info {label}", Text(_fmt_num(result.partial_info_score)))
+    ess_style = (
+        "yellow"
+        if _is_low_ess(result.ess)
+        else ("dim" if not np.isfinite(result.ess) else "")
+    )
+    table.add_row("ESS", Text(_fmt_ess(result.ess), style=ess_style))
+    table.add_row(
+        "Smoother",
+        Text(f"{result.smoother} ({result.n_folds} folds)", style="dim"),
+    )
+    table.add_row("OOF R²", Text(_fmt_r_squared_summary(result)))
+
+    card = Panel.fit(
+        table,
+        title=header,
+        title_align="left",
+        box=box.ROUNDED,
+        border_style="dim",
+        padding=(0, 1),
+    )
+    parts: list[RenderableType] = [
+        card,
+        *_warning_renderables(_evppi_warnings(result)),
+    ]
+    return Group(*parts)
+
+
+def format_evppi_html(result: EVPPIResult) -> str:
+    """Render :class:`wager.EVPPIResult` as self-contained semantic HTML."""
+    label = "payoff" if result.sense == "maximise" else "loss"
+    params_label = ", ".join(result.params)
+    header_html = (
+        '<div class="wager-header">'
+        '<span class="wager-title">EVPPI</span>'
+        f'<span class="wager-badge">{_esc(params_label)}</span>'
+        f'<span class="wager-badge">{_esc(result.sense)}</span>'
+        "</div>"
+    )
+    ess_str = _esc(_fmt_ess(result.ess))
+    if _is_low_ess(result.ess):
+        ess_td = f'<span class="wager-warn-val">{ess_str}</span>'
+    elif not np.isfinite(result.ess):
+        ess_td = f'<span class="wager-muted">{ess_str}</span>'
+    else:
+        ess_td = ess_str
+    evppi_val = _html_val_se(_fmt_num(result.value), _fmt_se(result.mc_se))
+    smoother_txt = f"{result.smoother} ({result.n_folds} folds)"
+    rows = [
+        ("EVPPI", f"<strong>{evppi_val}</strong>"),
+        (f"Current {label}", _esc(_fmt_num(result.current_score))),
+        (f"Partial-info {label}", _esc(_fmt_num(result.partial_info_score))),
+        ("ESS", ess_td),
+        ("Smoother", f'<span class="wager-muted">{_esc(smoother_txt)}</span>'),
+        ("OOF R²", _esc(_fmt_r_squared_summary(result))),
+    ]
+    body = "".join(
+        f'<tr><td class="wager-evpi-key">{_esc(k)}</td><td>{v}</td></tr>'
+        for k, v in rows
+    )
+    return (
+        f'<div class="wager-result">{_HTML_STYLE}{header_html}'
+        f'<div class="wager-scroll"><table class="wager-evpi-table">'
+        f"<tbody>{body}</tbody></table></div>"
+        f"{_warnings_html(_evppi_warnings(result))}</div>"
     )

@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 import xarray as xr
 from pydantic import ValidationError
+from scipy.stats import norm
 
 import wager
 from wager import (
@@ -16,6 +17,7 @@ from wager import (
     CVaR,
     Decision,
     EVPIResult,
+    EVPPIResult,
     ExpectedValue,
     MeanCVaR,
     ThresholdProbability,
@@ -436,3 +438,107 @@ def test_constrained_solve_and_compare_payoffs_and_losses() -> None:
         loss_problem.solve(constraints=["invalid"])  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValidationError):
         loss_problem.compare(constraints=["invalid"])  # ty: ignore[invalid-argument-type]
+
+
+def test_evppi_single_multi_param_multidim_and_loss_framing() -> None:
+    rng = np.random.default_rng(77)
+    n_samples = 4000
+    mu1, sd1 = 0.3, 2.0
+    sd2 = 1.5
+    belief = Belief.from_mapping(
+        {
+            "theta_1": rng.normal(mu1, sd1, size=n_samples),
+            "theta_2": rng.normal(0.0, sd2, size=n_samples),
+            "noise": rng.normal(0.0, 1.0, size=n_samples),
+        }
+    )
+    dec = Decision(
+        belief,
+        actions=["status_quo", "act"],
+        payoff=lambda a, d: 0.0 if a == "status_quo" else d["theta_1"] + d["theta_2"],
+    )
+
+    # Single-parameter EVPPI matches exact closed-form Normal-Normal oracle
+    r1 = dec.evppi("theta_1")
+    z = mu1 / sd1
+    exact_theta1 = mu1 * float(norm.cdf(z)) + sd1 * float(norm.pdf(z)) - max(mu1, 0.0)
+    assert r1.params == ("theta_1",)
+    assert r1.n_features == 1
+    assert r1.sense == "maximise"
+    assert abs(r1.value - exact_theta1) < max(3.0 * r1.mc_se, 0.05)
+    assert np.isclose(r1.partial_info_score - r1.current_score, r1.value)
+
+    # Full parameter subset approaches exact EVPI
+    r_all = dec.evppi(["theta_1", "theta_2"])
+    evpi_res = dec.evpi()
+    assert r_all.params == ("theta_1", "theta_2")
+    assert r_all.n_features == 2
+    assert abs(r_all.value - evpi_res.value) < max(3.0 * r_all.mc_se, 0.05)
+
+    # Pure-noise parameter yields unbiased near-zero EVPPI
+    r_noise = dec.evppi("noise")
+    assert abs(r_noise.value) < 3.0 * max(r_noise.mc_se, 1e-3)
+
+    # Trailing domain coords flattened cleanly on MCMC belief (chain-split folds)
+    demand = xr.DataArray(
+        rng.normal(0.0, 2.0, size=(4, 250, 2)),
+        dims=("chain", "draw", "store"),
+        coords={"store": ["north", "south"]},
+    )
+    mcmc_belief = Belief.from_dataset(xr.Dataset({"demand": demand}))
+    mcmc_dec = Decision(
+        mcmc_belief,
+        actions=["hold", "expand"],
+        loss=lambda a, d: 10.0 if a == "hold" else 10.0 - d["demand"].sum(dim="store"),
+    )
+    r_mcmc = mcmc_dec.evppi("demand")
+    assert r_mcmc.sense == "minimise"
+    assert r_mcmc.n_features == 2
+    assert r_mcmc.n_folds == 4
+    assert r_mcmc.partial_info_score < r_mcmc.current_score
+    assert np.isclose(r_mcmc.current_score - r_mcmc.partial_info_score, r_mcmc.value)
+    assert abs(r_mcmc.value - mcmc_dec.evpi().value) < max(3.0 * r_mcmc.mc_se, 0.08)
+
+    # Precomputed Decision.from_losses(..., belief=belief) also supports evppi()
+    pre = Decision.from_losses(mcmc_dec.outcomes, belief=mcmc_belief)
+    assert np.isclose(pre.evppi("demand").value, r_mcmc.value, atol=1e-12)
+
+
+def test_evppi_validation_errors() -> None:
+    no_belief = Decision.from_payoffs({"a": [1.0, 2.0, 3.0, 4.0], "b": [2.0] * 4})
+    with pytest.raises(ValueError, match="requires a Belief"):
+        no_belief.evppi("x")
+
+    belief = Belief.from_mapping(
+        {"x": [1.0, 2.0, 3.0, 4.0], "bad": [1.0, np.nan, 3.0, 4.0]}
+    )
+    dec = Decision(
+        belief, actions=["a", "b"], payoff=lambda a, d: d["x"] if a == "a" else 0.0
+    )
+
+    with pytest.raises(ValueError, match="at least one parameter"):
+        dec.evppi([])
+    with pytest.raises(ValueError, match="Duplicate"):
+        dec.evppi(["x", "x"])
+    with pytest.raises(KeyError, match="not found"):
+        dec.evppi("missing")
+    with pytest.raises(ValueError, match="non-finite"):
+        dec.evppi("bad")
+    with pytest.raises(ValidationError):
+        dec.evppi("x", smoother="not_a_smoother")  # ty: ignore[invalid-argument-type]
+
+    r2 = xr.DataArray([0.5], dims=("action",), coords={"action": ["a"]})
+    with pytest.raises(ValidationError, match="ess"):
+        EVPPIResult(
+            params=("x",),
+            sense="maximise",
+            smoother="penalised_spline(k=10)",
+            value=1.0,
+            mc_se=0.1,
+            ess=-5.0,
+            current_score=2.0,
+            partial_info_score=3.0,
+            r_squared=r2,
+            n_folds=5,
+            n_features=1,
+        )

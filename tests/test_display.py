@@ -10,10 +10,12 @@ from qc_core import COLORS
 from rich.console import Console
 
 from wager import (
+    Belief,
     Constraint,
     CVaR,
     Decision,
     EVPIResult,
+    EVPPIResult,
     ExpectedValue,
     MeanCVaR,
     from_callable,
@@ -309,3 +311,79 @@ def test_decision_and_comparison_display_with_constraints() -> None:
     assert "<td>yes</td>" in cmp_html
     assert "<td>no</td>" in cmp_html
     assert "\x1b[" in _rich_ansi(cmp)
+
+
+def test_evppi_result_display_warnings_and_r_squared_formats() -> None:
+    rng = np.random.default_rng(21)
+    belief = Belief.from_mapping(
+        {"x": rng.normal(0.0, 2.0, size=600), "y": rng.normal(0.0, 1.0, size=600)}
+    )
+    dec = Decision(
+        belief,
+        actions=["zero", "act"],
+        payoff=lambda a, d: 0.0 if a == "zero" else d["x"] + d["y"],
+    )
+    res = dec.evppi("x")
+    text = str(res)
+    assert "EVPPI · x · maximise" in text
+    assert "Current payoff" in text
+    assert "Partial-info payoff" in text
+    assert "OOF R²" in text
+    assert "act:" in text
+    assert "Low ESS" not in text
+    assert "\x1b[" in _rich_ansi(res)
+    html_out = res._repr_html_()
+    assert "EVPPI" in html_out
+    assert 'class="wager-warnings"' not in html_out
+
+    # Loss framing + low ESS + high predictor dimension + >3 actions R² range
+    many_r2 = xr.DataArray(
+        [0.2, 0.5, 0.7, 0.85],
+        dims=("action",),
+        coords={"action": ["a", "b", "c", "d"]},
+    )
+    warn_res = EVPPIResult(
+        params=("p1", "p2"),
+        sense="minimise",
+        smoother="penalised_spline(k=10)",
+        value=1.5,
+        mc_se=0.2,
+        ess=150.0,
+        current_score=10.0,
+        partial_info_score=8.5,
+        r_squared=many_r2,
+        n_folds=4,
+        n_features=8,
+    )
+    warn_text = str(warn_res)
+    assert "EVPPI · p1, p2 · minimise" in warn_text
+    assert "Current loss" in warn_text
+    assert "Partial-info loss" in warn_text
+    assert "0.20 to 0.85" in warn_text
+    assert "Low ESS (< 400): ESS = 150" in warn_text
+    assert "High predictor dimension (8 features)" in warn_text
+
+    warn_html = warn_res._repr_html_()
+    assert "wager-warnings" in warn_html
+    assert "wager-warn-val" in warn_html
+    assert "0.20 to 0.85" in warn_html
+
+    # NaN ESS and all-constant actions (all-NaN R²) render muted dashes, no warnings
+    nan_res = EVPPIResult(
+        params=("z",),
+        sense="maximise",
+        smoother="custom",
+        value=0.0,
+        mc_se=0.0,
+        ess=float("nan"),
+        current_score=5.0,
+        partial_info_score=5.0,
+        r_squared=xr.DataArray([np.nan], dims=("action",), coords={"action": ["a"]}),
+        n_folds=5,
+        n_features=1,
+    )
+    assert "—" in str(nan_res)
+    assert "Low ESS" not in str(nan_res)
+    nan_html = nan_res._repr_html_()
+    assert "wager-muted" in nan_html
+    assert 'class="wager-warnings"' not in nan_html
