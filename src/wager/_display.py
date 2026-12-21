@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import importlib
 import io
 from typing import TYPE_CHECKING, Any
 
@@ -19,59 +20,86 @@ if TYPE_CHECKING:
     from wager.decision import ComparisonResult, DecisionResult
     from wager.voi import EVPIResult
 
-_HTML_STYLE = """<style>
-.wager-result{
+
+def _resolve_html_palette() -> tuple[str, str]:
+    """Return ``(accent, warning)`` hex colours.
+
+    Reads ``qc_core.plotting.COLORS`` when ``qc-core`` is installed, falling
+    back to the matching Calibrated Ledger defaults in :mod:`wager.config`.
+    """
+    try:
+        plotting = importlib.import_module("qc_core.plotting")
+        colors = plotting.COLORS
+    except (ImportError, AttributeError):
+        return (C.ACCENT_COLOR, C.WARNING_COLOR)
+    return (str(colors.oxblood), str(colors.cycle[2]))
+
+
+def _build_html_style() -> str:
+    accent, warning = _resolve_html_palette()
+    return f"""<style>
+.wager-result{{
   font-family:var(--sy-f-sys,system-ui,-apple-system,sans-serif);
   font-size:.875rem;line-height:1.45;margin:.5rem 0;max-width:100%
-}
-.wager-header{
+}}
+.wager-header{{
   display:flex;flex-wrap:wrap;align-items:baseline;gap:.4rem .6rem;margin-bottom:.45rem
-}
-.wager-title{font-weight:650;letter-spacing:-.01em}
-.wager-badge{
+}}
+.wager-title{{font-weight:650;letter-spacing:-.01em}}
+.wager-badge{{
   font-size:.78rem;padding:.1rem .45rem;border-radius:999px;
   background:rgba(128,128,128,.14);white-space:nowrap
-}
-.wager-badge-accent{
-  background:var(--crimson-3,rgba(122,46,42,.13));
-  color:var(--crimson-11,var(--crimson-9,#7a2e2a));font-weight:600
-}
-.wager-badge-warn{background:rgba(217,119,6,.16);color:#b45309;font-weight:600}
-.wager-scroll{overflow-x:auto}
-.wager-result table{
+}}
+.wager-badge-accent{{
+  background:var(--crimson-3,color-mix(in srgb,{accent} 13%,transparent));
+  color:var(--crimson-11,var(--crimson-9,{accent}));font-weight:600
+}}
+.wager-badge-warn{{
+  background:color-mix(in srgb,{warning} 16%,transparent);
+  color:{warning};font-weight:600
+}}
+.wager-scroll{{overflow-x:auto}}
+.wager-result table{{
   border-collapse:collapse;margin:0;width:auto;font-variant-numeric:tabular-nums
-}
-.wager-result th,.wager-result td{
+}}
+.wager-result th,.wager-result td{{
   padding:.35rem .7rem;border:none;text-align:right;white-space:nowrap
-}
-.wager-result th:first-child,.wager-result td:first-child{text-align:left}
-.wager-result thead th{
+}}
+.wager-result th:first-child,.wager-result td:first-child{{text-align:left}}
+.wager-result thead th{{
   border-top:1.5px solid rgba(128,128,128,.35);
   border-bottom:1px solid rgba(128,128,128,.35);font-weight:600;font-size:.82rem
-}
-.wager-result tbody tr:last-child td{border-bottom:1.5px solid rgba(128,128,128,.35)}
-.wager-result tfoot td{
+}}
+.wager-result tbody tr:last-child td{{border-bottom:1.5px solid rgba(128,128,128,.35)}}
+.wager-result tfoot td{{
   border-bottom:1.5px solid rgba(128,128,128,.35);font-weight:600;font-size:.83rem
-}
-.wager-best{background:var(--crimson-3,rgba(122,46,42,.10))}
-.wager-best td:first-child{
-  box-shadow:inset 3px 0 0 var(--crimson-9,#7a2e2a);font-weight:650
-}
-.wager-best-cell{background:var(--crimson-3,rgba(122,46,42,.10));font-weight:650}
-.wager-star{color:var(--crimson-9,#7a2e2a);font-weight:700;margin-right:.25rem}
-.wager-se{opacity:.65;font-weight:400}
-.wager-muted{opacity:.55}
-.wager-warn-val{color:#b45309;font-weight:600}
-.wager-warnings{
-  margin-top:.45rem;padding:.35rem .65rem;border-left:3px solid #d97706;
-  background:rgba(217,119,6,.10);border-radius:0 4px 4px 0;font-size:.82rem
-}
-.wager-warnings div+div{margin-top:.2rem}
-.wager-evpi-table tbody tr:first-child td{
+}}
+.wager-best{{background:var(--crimson-3,color-mix(in srgb,{accent} 10%,transparent))}}
+.wager-best td:first-child{{
+  box-shadow:inset 3px 0 0 var(--crimson-9,{accent});font-weight:650
+}}
+.wager-best-cell{{
+  background:var(--crimson-3,color-mix(in srgb,{accent} 10%,transparent));
+  font-weight:650
+}}
+.wager-star{{color:var(--crimson-9,{accent});font-weight:700;margin-right:.25rem}}
+.wager-se{{opacity:.65;font-weight:400}}
+.wager-muted{{opacity:.55}}
+.wager-warn-val{{color:{warning};font-weight:600}}
+.wager-warnings{{
+  margin-top:.45rem;padding:.35rem .65rem;border-left:3px solid {warning};
+  background:color-mix(in srgb,{warning} 10%,transparent);
+  border-radius:0 4px 4px 0;font-size:.82rem
+}}
+.wager-warnings div+div{{margin-top:.2rem}}
+.wager-evpi-table tbody tr:first-child td{{
   border-top:1.5px solid rgba(128,128,128,.35)
-}
-.wager-evpi-key{font-weight:500;opacity:.85;padding-right:1.5rem}
+}}
+.wager-evpi-key{{font-weight:500;opacity:.85;padding-right:1.5rem}}
 </style>"""
+
+
+_HTML_STYLE = _build_html_style()
 
 
 def _esc(value: Any) -> str:

@@ -42,6 +42,8 @@ class _Constants:
     MARGIN_Z_WARNING: float = 2.0
     DEFAULT_PLAIN_WIDTH: int = 100
     MAX_PLAIN_WIDTH: int = 10_000
+    ACCENT_COLOR: str = "#7a2e2a"
+    WARNING_COLOR: str = "#9a7020"
 
 
 Constants: Final[_Constants] = _Constants()
