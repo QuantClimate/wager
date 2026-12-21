@@ -262,7 +262,7 @@ def test_from_callable_and_validation_errors() -> None:
 
 
 def test_version_exposed() -> None:
-    assert wager.__version__ == "0.0.1"
+    assert wager.__version__ == "0.0.2"
 
 
 def test_threshold_probability_payoff_and_loss_framing() -> None:
