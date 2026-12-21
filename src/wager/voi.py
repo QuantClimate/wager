@@ -38,7 +38,23 @@ def _validate_ess_value(v: float) -> float:
 
 
 class EVPIResult(BaseModel):
-    """Value of Perfect Information estimate under a cash-invariant criterion."""
+    """Value of Perfect Information estimate under a cash-invariant criterion.
+
+    Attributes:
+        criterion: Human-readable identifier of the cash-invariant
+            :class:`Criterion` used to evaluate EVPI.
+        sense: Decision optimisation direction, either ``"maximise"`` for
+            payoffs or ``"minimise"`` for positive losses.
+        value: Non-negative EVPI buying price in native outcome units.
+        mc_se: Paired Monte Carlo standard error of ``value``, accounting for
+            MCMC chain autocorrelation when present.
+        ess: Split-chain effective sample size supporting ``value``, or ``NaN``
+            when paired bootstrap fallback is used.
+        current_score: Score of the optimal action under current uncertainty,
+            in native payoff or positive-loss units.
+        perfect_info_score: Score attained when observing the state of the
+            world before choosing an action, in native units.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -74,7 +90,29 @@ def evpi(
     sense: Sense = "maximise",
     criterion: Criterion | None = None,
 ) -> EVPIResult:
-    """Compute Value of Perfect Information from canonical payoffs."""
+    """Compute Value of Perfect Information from canonical payoffs.
+
+    Args:
+        payoffs: Canonical higher-is-better payoff array with dimensions
+            ``(*sample_dims, "action")``.
+        sample_dims: Canonical sample dimensions, either ``("sample",)`` or
+            ``("chain", "draw")``.
+        sense: Native optimisation direction, either ``"maximise"`` or
+            ``"minimise"``.
+        criterion: Cash-invariant :class:`Criterion`. Defaults to
+            :class:`ExpectedValue`.
+
+    Returns:
+        An :class:`EVPIResult` containing the perfect-information buying price,
+        paired Monte Carlo uncertainty, and baseline versus perfect-information
+        scores.
+
+    Raises:
+        TypeError: If ``criterion`` does not implement
+            :class:`CashInvariantCriterion`.
+        ValueError: If ``criterion`` returns unexpected dimensions or
+            non-finite scores.
+    """
     active: Criterion = ExpectedValue() if criterion is None else criterion
     if not (
         isinstance(active, CashInvariantCriterion) and active.is_cash_invariant is True

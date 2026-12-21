@@ -38,7 +38,19 @@ class Smoother(Protocol):
         y_train: Real[np.ndarray, "n_train n_actions"],
         x_test: Real[np.ndarray, "n_test n_features"],
     ) -> Float[np.ndarray, "n_test n_actions"]:
-        """Fit on ``(x_train, y_train)`` and predict ``E[Y | X]`` at ``x_test``."""
+        """Fit on ``(x_train, y_train)`` and predict ``E[Y | X]`` at ``x_test``.
+
+        Args:
+            x_train: Training predictor matrix of shape
+                ``(n_train, n_features)``.
+            y_train: Training canonical payoff matrix of shape
+                ``(n_train, n_actions)``.
+            x_test: Held-out predictor matrix of shape
+                ``(n_test, n_features)``.
+
+        Returns:
+            Predicted conditional expectations of shape ``(n_test, n_actions)``.
+        """
         ...
 
 
@@ -225,11 +237,19 @@ def _solve_gcv_penalised(
 class PenalisedSpline(BaseModel):
     """Pure-SciPy additive penalised B-spline smoother with GCV tuning.
 
-    Uses cubic (by default) B-spline bases with second-difference roughness
-    penalties and per-action Generalised Cross-Validation (GCV) smoothing
-    selection. When ``interactions=True`` and the number of non-constant
-    predictors is between 2 and ``6``, adds centred penalised pairwise product
-    terms to capture bilinear interactions.
+    Uses cubic B-spline bases by default with second-difference roughness
+    penalties and per-action Generalised Cross-Validation smoothing selection
+    via Demmler-Reinsch diagonalisation. When ``interactions=True`` and the
+    number of non-constant predictors lies between 2 and 6, adds centred
+    penalised pairwise product terms to capture bilinear interactions.
+
+    Attributes:
+        n_basis: Maximum number of B-spline basis functions per predictor,
+            between 4 and 100. Defaults to 10.
+        degree: B-spline polynomial degree between 1 and 5. Must be strictly
+            less than ``n_basis``. Defaults to 3.
+        interactions: Whether to include centred penalised pairwise product
+            terms for low-dimensional predictor sets. Defaults to ``True``.
     """
 
     model_config = _SPEC_CONFIG
@@ -248,6 +268,7 @@ class PenalisedSpline(BaseModel):
 
     @property
     def name(self) -> str:
+        """Human-readable identifier encoding basis size and spline degree."""
         if self.degree == C.DEFAULT_SPLINE_DEGREE:
             return f"penalised_spline(k={self.n_basis})"
         return f"penalised_spline(k={self.n_basis}, d={self.degree})"
@@ -259,7 +280,27 @@ class PenalisedSpline(BaseModel):
         y_train: Real[np.ndarray, "n_train n_actions"],
         x_test: Real[np.ndarray, "n_test n_features"],
     ) -> Float[np.ndarray, "n_test n_actions"]:
-        """Fit additive penalised splines on ``(x_train, y_train)`` for ``x_test``."""
+        """Fit additive penalised splines on ``(x_train, y_train)`` for ``x_test``.
+
+        Args:
+            x_train: Training predictor matrix of shape
+                ``(n_train, n_features)`` with at least 2 rows.
+            y_train: Training canonical payoff matrix of shape
+                ``(n_train, n_actions)``.
+            x_test: Held-out predictor matrix of shape
+                ``(n_test, n_features)``. Values outside the training range are
+                clamped to the boundary knots to prevent tail blow-up.
+
+        Returns:
+            Float64 predicted conditional expectations of shape
+            ``(n_test, n_actions)``.
+
+        Raises:
+            jaxtyping.TypeCheckError: If array ranks, dtypes, or matching
+                dimensions do not satisfy the signature.
+            ValueError: If fewer than 2 training rows are provided, any input
+                axis is empty, or any value is non-finite.
+        """
         x_tr, y_tr, x_te = _prepare_smoother_inputs(x_train, y_train, x_test)
         n_train, n_features = x_tr.shape
         n_test = x_te.shape[0]
