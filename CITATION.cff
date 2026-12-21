@@ -14,7 +14,7 @@ abstract: >-
   stacks and turns posterior draws into risk-aware decisions with chain-aware
   Monte Carlo uncertainty.
 license: MIT
-version: "0.0.1"
+version: "0.0.2"
 keywords:
   - bayesian
   - bayesian-decision-theory

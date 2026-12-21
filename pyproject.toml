@@ -1,6 +1,6 @@
 [project]
 name = "wager"
-version = "0.0.1"
+version = "0.0.2"
 description = "Framework-agnostic Bayesian decision analysis and Value of Information in Python."
 readme = "README.md"
 license = "MIT"
