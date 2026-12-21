@@ -36,6 +36,8 @@ class Belief:
     :meth:`from_mapping`, :meth:`from_dataframe`).
     """
 
+    __pydantic_config__ = _BOUNDARY_CONFIG
+
     dataset: xr.Dataset
     sample_dims: tuple[str, ...]
 
