@@ -13,6 +13,7 @@ from wager import (
     DifferentiableCriterion,
     ExpectedValue,
     MeanCVaR,
+    ThresholdProbability,
     from_callable,
 )
 
@@ -128,3 +129,50 @@ def test_custom_differentiable_criterion_uses_influence_seam() -> None:
     ev = problem.solve(ExpectedValue())
     np.testing.assert_allclose(res.table["ess"].values, ev.table["ess"].values)
     np.testing.assert_allclose(res.table["mc_se"].values, ev.table["mc_se"].values)
+
+
+def test_threshold_probability_bernoulli_se_and_mcmc_ess() -> None:
+    rng = np.random.default_rng(31)
+    draws_1d = rng.normal(0.0, 1.0, size=500)
+    tp = ThresholdProbability(threshold=0.5)
+
+    # Exact Bernoulli SE on 1D i.i.d. draws (both payoff and loss framing)
+    res_payoff = Decision.from_payoffs({"a": draws_1d}).solve(tp)
+    p_hat = float(np.mean(draws_1d >= 0.5))
+    expected_se = float(np.sqrt(p_hat * (1.0 - p_hat) / (len(draws_1d) - 1)))
+    assert np.isclose(float(res_payoff.table["score"].sel(action="a")), p_hat)
+    assert np.isclose(float(res_payoff.table["mc_se"].sel(action="a")), expected_se)
+    assert np.isclose(float(res_payoff.table["ess"].sel(action="a")), 500.0)
+
+    res_loss = Decision.from_losses({"a": draws_1d}).solve(tp)
+    p_breach = float(np.mean(draws_1d > 0.5))
+    expected_loss_se = float(np.sqrt(p_breach * (1.0 - p_breach) / (len(draws_1d) - 1)))
+    assert np.isclose(float(res_loss.table["score"].sel(action="a")), p_breach)
+    assert np.isclose(float(res_loss.table["mc_se"].sel(action="a")), expected_loss_se)
+
+    # Chain-aware split-ESS and inflated MCSE on autocorrelated 2D chains
+    iid_2d = rng.normal(0.0, 1.0, size=(4, 400))
+    corr_2d = _ar1_chains(rng, n_chains=4, n_draws=400, phi=0.85)
+    const_2d = np.full((4, 400), 10.0)
+
+    r_iid = Decision.from_losses({"a": iid_2d, "const": const_2d}).solve(tp)
+    r_corr = Decision.from_losses({"a": corr_2d}).solve(tp)
+    assert float(r_corr.table["ess"].sel(action="a")) < 0.3 * float(
+        r_iid.table["ess"].sel(action="a")
+    )
+    assert float(r_corr.table["mc_se"].sel(action="a")) > 1.8 * float(
+        r_iid.table["mc_se"].sel(action="a")
+    )
+    assert float(r_iid.table["mc_se"].sel(action="const")) == 0.0
+    assert float(r_iid.table["ess"].sel(action="const")) == 1600.0
+
+    # Paired CRN diff_se tighter than marginal mc_se under loss framing
+    base = rng.normal(100.0, 20.0, size=(4, 500))
+    loss_problem = Decision.from_losses({"a": base + 2.0, "b": base})
+    res_paired = loss_problem.solve(ThresholdProbability(threshold=100.0))
+    assert res_paired.best_action == "b"
+    assert float(res_paired.table["diff"].sel(action="b")) == 0.0
+    assert float(res_paired.table["diff_se"].sel(action="b")) == 0.0
+    assert float(res_paired.table["diff_se"].sel(action="a")) < float(
+        res_paired.table["mc_se"].sel(action="a")
+    )

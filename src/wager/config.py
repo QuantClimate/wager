@@ -30,6 +30,7 @@ class _Constants:
     # --- Criterion defaults (`criteria.py`) ---
     DEFAULT_CVAR_ALPHA: float = 0.05
     DEFAULT_RISK_WEIGHT: float = 0.5
+    DEFAULT_THRESHOLD: float = 0.0
     DEFAULT_CRITERION_NAME: str = "custom"
     EXPECTED_VALUE_NAME: str = "expected_value"
 

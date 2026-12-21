@@ -48,6 +48,27 @@ class DifferentiableCriterion(Criterion, Protocol):
         ...
 
 
+@runtime_checkable
+class LossFramedCriterion(Criterion, Protocol):
+    """Criterion with custom canonical adaptation under positive-loss framing.
+
+    By default, positive-loss decisions negate losses into canonical payoffs,
+    evaluate ``criterion.score(-losses)``, and negate the resulting scores back
+    to positive loss units. Criteria whose scores are not in outcome units (such
+    as probabilities in ``[0, 1]``) implement this protocol to provide the
+    canonical higher-is-better criterion on ``-losses`` and the monotone map
+    from canonical scores to native lower-is-better loss scores.
+    """
+
+    def canonical_for_loss(self) -> Criterion:
+        """Return the canonical higher-is-better criterion for negated losses."""
+        ...
+
+    def to_loss_score(self, canonical_scores: xr.DataArray) -> xr.DataArray:
+        """Map canonical scores on negated losses to native lower-is-better scores."""
+        ...
+
+
 class _CallableCriterion(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", arbitrary_types_allowed=True)
 
@@ -237,3 +258,41 @@ class CARA(BaseModel):
         log_mean = logsumexp(scaled, axis=0, keepdims=True) - np.log(data.shape[0])
         ratio = np.exp(scaled - log_mean)
         return xr.DataArray(-(ratio - 1.0) / gamma, dims=arr.dims, coords=arr.coords)
+
+
+class ThresholdProbability(BaseModel):
+    """Empirical probability of attaining or breaching a threshold.
+
+    Under canonical payoff framing (``sense="maximise"``), scores report the
+    attainment probability ``P(payoff >= threshold)`` in ``[0, 1]`` (higher is
+    better). Under positive-loss framing (``sense="minimise"``), scores report
+    the breach probability ``P(loss > threshold) = 1 - P(-loss >= -threshold)``
+    in ``[0, 1]`` (lower is better).
+    """
+
+    model_config = _SPEC_CONFIG
+
+    threshold: float = Field(default=C.DEFAULT_THRESHOLD, allow_inf_nan=False)
+
+    @property
+    def name(self) -> str:
+        return f"threshold_prob({self.threshold:g})"
+
+    def score(self, payoffs: xr.DataArray) -> xr.DataArray:
+        arr = _validate_payoffs(payoffs)
+        indicators = (arr >= self.threshold).astype(np.float64)
+        return indicators.mean(dim=C.SAMPLE_DIM)
+
+    def influence(self, payoffs: xr.DataArray) -> xr.DataArray:
+        arr = _validate_payoffs(payoffs)
+        indicators = (arr >= self.threshold).astype(np.float64)
+        return indicators - indicators.mean(dim=C.SAMPLE_DIM)
+
+    def canonical_for_loss(self) -> ThresholdProbability:
+        """Return canonical non-breach probability ``P(-loss >= -threshold)``."""
+        negated = 0.0 if self.threshold == 0.0 else -self.threshold
+        return ThresholdProbability(threshold=negated)
+
+    def to_loss_score(self, canonical_scores: xr.DataArray) -> xr.DataArray:
+        """Map non-breach probability ``P(loss <= t)`` to ``P(loss > t)``."""
+        return 1.0 - canonical_scores

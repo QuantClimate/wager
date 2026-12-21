@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Self
 
 import narwhals as nw
 import numpy as np
 import xarray as xr
 from narwhals.typing import IntoDataFrame
-from pydantic import BaseModel, ConfigDict, Field, validate_call
+from pydantic import BaseModel, ConfigDict, Field, model_validator, validate_call
 from rich.console import Console, ConsoleOptions, RenderResult
 
 from wager._dims import detect_sample_dims, require_finite, stack_samples
@@ -23,12 +23,68 @@ from wager._display import (
 from wager._uncertainty import criterion_uncertainty
 from wager.beliefs import Belief
 from wager.config import Constants as C
-from wager.criteria import Criterion, CVaR, ExpectedValue, MeanCVaR
+from wager.criteria import (
+    Criterion,
+    CVaR,
+    ExpectedValue,
+    LossFramedCriterion,
+    MeanCVaR,
+)
 from wager.types import OutcomeFn, PrecomputedOutcomes, Sense
 from wager.voi import EVPIResult, evpi
 
 _RESULT_CONFIG = ConfigDict(frozen=True, extra="forbid", arbitrary_types_allowed=True)
 _BOUNDARY_CONFIG = ConfigDict(arbitrary_types_allowed=True)
+
+
+class Constraint(BaseModel):
+    """Feasibility bound on a :class:`Criterion` in the decision's native framing.
+
+    Bounds ``lower`` and ``upper`` are evaluated against the criterion score in
+    the caller's native units (payoffs for ``sense="maximise"``, positive losses
+    for ``sense="minimise"``). An action is feasible iff
+    ``lower <= score <= upper``.
+    """
+
+    model_config = _RESULT_CONFIG
+
+    criterion: Criterion
+    lower: float | None = Field(default=None, allow_inf_nan=False)
+    upper: float | None = Field(default=None, allow_inf_nan=False)
+
+    def __init__(
+        self,
+        criterion: Criterion,
+        *,
+        lower: float | None = None,
+        upper: float | None = None,
+    ) -> None:
+        super().__init__(criterion=criterion, lower=lower, upper=upper)
+
+    @model_validator(mode="after")
+    def _check_bounds(self) -> Self:
+        if self.lower is None and self.upper is None:
+            raise ValueError("Provide at least one of `lower` or `upper`.")
+        if (
+            self.lower is not None
+            and self.upper is not None
+            and self.lower > self.upper
+        ):
+            raise ValueError(
+                f"Constraint lower bound ({self.lower:g}) exceeds upper bound "
+                f"({self.upper:g})."
+            )
+        return self
+
+    @property
+    def name(self) -> str:
+        """Human-readable label describing the constraint bounds."""
+        if self.lower is not None and self.upper is not None:
+            return f"{self.lower:g} <= {self.criterion.name} <= {self.upper:g}"
+        if self.lower is not None:
+            return f"{self.criterion.name} >= {self.lower:g}"
+        assert self.upper is not None
+        return f"{self.criterion.name} <= {self.upper:g}"
 
 
 class DecisionResult(BaseModel):
@@ -237,18 +293,23 @@ class Decision:
         return (sign * self._payoffs).copy()
 
     @validate_call(config=_BOUNDARY_CONFIG)
-    def solve(self, criterion: Criterion | None = None) -> DecisionResult:
+    def solve(
+        self,
+        criterion: Criterion | None = None,
+        *,
+        constraints: Sequence[Constraint] = (),
+    ) -> DecisionResult:
         """Evaluate all actions under ``criterion`` (defaults to ExpectedValue)."""
         active: Criterion = ExpectedValue() if criterion is None else criterion
         stacked = stack_samples(self._payoffs, self._sample_dims)
-        canonical_scores = active.score(stacked)
-        if canonical_scores.dims != (C.ACTION_DIM,):
-            raise ValueError(
-                f"Criterion {active.name!r} returned dims {canonical_scores.dims!r}, "
-                f"expected ({C.ACTION_DIM!r},)."
-            )
-        canon_vals = np.asarray(canonical_scores.values, dtype=np.float64)
-        require_finite(canon_vals, f"Scores from {active.name!r}")
+        eval_crit, canon_vals, display_scores = _evaluate_criterion(
+            active, stacked, self._sense
+        )
+        feasible = (
+            _evaluate_constraints(constraints, stacked, self._sense, len(self._actions))
+            if constraints
+            else None
+        )
 
         data = np.asarray(
             stacked.transpose(C.SAMPLE_DIM, C.ACTION_DIM).values, dtype=np.float64
@@ -259,28 +320,34 @@ class Decision:
         prob_best = np.mean(is_best / np.sum(is_best, axis=1, keepdims=True), axis=0)
 
         sign = 1.0 if self._sense == "maximise" else -1.0
-        display_scores = sign * canon_vals
         expected_native = sign * np.mean(data, axis=0)
 
-        best_idx = int(np.argmax(canon_vals))
+        if feasible is not None:
+            feasible_indices = np.flatnonzero(feasible)
+            best_idx = int(
+                feasible_indices[int(np.argmax(canon_vals[feasible_indices]))]
+            )
+        else:
+            best_idx = int(np.argmax(canon_vals))
+
         mc_se, diff_se, ess = criterion_uncertainty(
-            active, self._payoffs, self._sample_dims, best_idx
+            eval_crit, self._payoffs, self._sample_dims, best_idx
         )
         diff = display_scores - display_scores[best_idx]
         action_coord = self._payoffs.coords[C.ACTION_DIM]
-        table = xr.Dataset(
-            {
-                "score": ((C.ACTION_DIM,), display_scores),
-                "mc_se": ((C.ACTION_DIM,), mc_se),
-                "diff": ((C.ACTION_DIM,), diff),
-                "diff_se": ((C.ACTION_DIM,), diff_se),
-                "expected": ((C.ACTION_DIM,), expected_native),
-                "expected_regret": ((C.ACTION_DIM,), expected_regret),
-                "prob_best": ((C.ACTION_DIM,), prob_best),
-                "ess": ((C.ACTION_DIM,), ess),
-            },
-            coords={C.ACTION_DIM: action_coord},
-        )
+        data_vars: dict[str, Any] = {
+            "score": ((C.ACTION_DIM,), display_scores),
+            "mc_se": ((C.ACTION_DIM,), mc_se),
+            "diff": ((C.ACTION_DIM,), diff),
+            "diff_se": ((C.ACTION_DIM,), diff_se),
+            "expected": ((C.ACTION_DIM,), expected_native),
+            "expected_regret": ((C.ACTION_DIM,), expected_regret),
+            "prob_best": ((C.ACTION_DIM,), prob_best),
+            "ess": ((C.ACTION_DIM,), ess),
+        }
+        if feasible is not None:
+            data_vars["feasible"] = ((C.ACTION_DIM,), feasible)
+        table = xr.Dataset(data_vars, coords={C.ACTION_DIM: action_coord})
         return DecisionResult(
             best_action=self._actions[best_idx],
             best_score=float(display_scores[best_idx]),
@@ -289,16 +356,22 @@ class Decision:
             table=table,
         )
 
+    @validate_call(config=_BOUNDARY_CONFIG)
     def compare(
         self,
         criteria: Sequence[Criterion] | Mapping[str, Criterion] | None = None,
+        *,
+        constraints: Sequence[Constraint] = (),
     ) -> ComparisonResult:
         """Compare candidate actions side-by-side across multiple criteria."""
         named = _resolve_criteria_map(criteria)
         if not named:
             raise ValueError("Provide at least one criterion to compare.")
 
-        results = {label: self.solve(crit) for label, crit in named.items()}
+        results = {
+            label: self.solve(crit, constraints=constraints)
+            for label, crit in named.items()
+        }
         winners = {label: res.best_action for label, res in results.items()}
         labels = list(results.keys())
         table = xr.concat(
@@ -310,6 +383,71 @@ class Decision:
     def evpi(self) -> EVPIResult:
         """Compute Expected Value of Perfect Information."""
         return evpi(self._payoffs, sample_dims=self._sample_dims, sense=self._sense)
+
+
+def _identity_scores(scores: xr.DataArray) -> xr.DataArray:
+    return scores
+
+
+def _negate_scores(scores: xr.DataArray) -> xr.DataArray:
+    return -scores
+
+
+def _adapt_for_sense(
+    criterion: Criterion, sense: Sense
+) -> tuple[Criterion, Callable[[xr.DataArray], xr.DataArray]]:
+    if sense == "maximise":
+        return criterion, _identity_scores
+    if isinstance(criterion, LossFramedCriterion):
+        return criterion.canonical_for_loss(), criterion.to_loss_score
+    return criterion, _negate_scores
+
+
+def _evaluate_criterion(
+    criterion: Criterion,
+    stacked_payoffs: xr.DataArray,
+    sense: Sense,
+) -> tuple[Criterion, np.ndarray, np.ndarray]:
+    eval_crit, to_native = _adapt_for_sense(criterion, sense)
+    canonical_scores = eval_crit.score(stacked_payoffs)
+    if canonical_scores.dims != (C.ACTION_DIM,):
+        raise ValueError(
+            f"Criterion {criterion.name!r} returned dims {canonical_scores.dims!r}, "
+            f"expected ({C.ACTION_DIM!r},)."
+        )
+    canon_vals = np.asarray(canonical_scores.values, dtype=np.float64)
+    require_finite(canon_vals, f"Scores from {criterion.name!r}")
+    native_vals = np.asarray(to_native(canonical_scores).values, dtype=np.float64)
+    require_finite(native_vals, f"Scores from {criterion.name!r}")
+    return eval_crit, canon_vals, native_vals
+
+
+def _evaluate_constraints(
+    constraints: Sequence[Constraint],
+    stacked_payoffs: xr.DataArray,
+    sense: Sense,
+    n_actions: int,
+) -> np.ndarray:
+    feasible = np.ones(n_actions, dtype=bool)
+    violated: list[str] = []
+    for constraint in constraints:
+        _, _, native_vals = _evaluate_criterion(
+            constraint.criterion, stacked_payoffs, sense
+        )
+        mask = np.ones(n_actions, dtype=bool)
+        if constraint.lower is not None:
+            mask &= native_vals >= constraint.lower
+        if constraint.upper is not None:
+            mask &= native_vals <= constraint.upper
+        if not np.all(mask):
+            violated.append(constraint.name)
+        feasible &= mask
+    if not np.any(feasible):
+        details = ", ".join(violated)
+        raise ValueError(
+            f"No feasible action satisfies all constraints; violated: {details}."
+        )
+    return feasible
 
 
 def _resolve_criteria_map(

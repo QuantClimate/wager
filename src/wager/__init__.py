@@ -10,9 +10,10 @@ from wager.criteria import (
     DifferentiableCriterion,
     ExpectedValue,
     MeanCVaR,
+    ThresholdProbability,
     from_callable,
 )
-from wager.decision import ComparisonResult, Decision, DecisionResult
+from wager.decision import ComparisonResult, Constraint, Decision, DecisionResult
 from wager.voi import EVPIResult
 
 __all__ = [
@@ -20,6 +21,7 @@ __all__ = [
     "Belief",
     "CVaR",
     "ComparisonResult",
+    "Constraint",
     "Criterion",
     "Decision",
     "DecisionResult",
@@ -27,6 +29,7 @@ __all__ = [
     "EVPIResult",
     "ExpectedValue",
     "MeanCVaR",
+    "ThresholdProbability",
     "from_callable",
 ]
 __version__ = version("wager")

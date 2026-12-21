@@ -71,6 +71,7 @@ _HTML_STYLE = f"""<style>
 .wager-star{{color:var(--crimson-9,{COLORS.oxblood});font-weight:700;margin-right:.25rem}}
 .wager-se{{opacity:.65;font-weight:400}}
 .wager-muted{{opacity:.55}}
+.wager-infeasible{{opacity:.55}}
 .wager-warn-val{{color:{COLORS.warning};font-weight:600}}
 .wager-warnings{{
   margin-top:.45rem;padding:.35rem .65rem;border-left:3px solid {COLORS.warning};
@@ -140,11 +141,18 @@ def _decision_warnings(result: DecisionResult) -> tuple[str, ...]:
     diffs = np.asarray(result.table["diff"].values, dtype=np.float64)
     diff_se = np.asarray(result.table["diff_se"].values, dtype=np.float64)
     ess = np.asarray(result.table["ess"].values, dtype=np.float64)
+    feasible = (
+        np.asarray(result.table["feasible"].values, dtype=bool)
+        if "feasible" in result.table
+        else None
+    )
 
     warnings: list[str] = []
     close: list[tuple[float, Any, float, float]] = []
     for idx, action in enumerate(actions):
         if action == result.best_action:
+            continue
+        if feasible is not None and not bool(feasible[idx]):
             continue
         se = float(diff_se[idx])
         d = float(diffs[idx])
@@ -229,6 +237,7 @@ def render_plain(renderable: RenderableType) -> str:
 def build_decision_renderable(result: DecisionResult) -> Group:
     """Build Rich renderable for :class:`wager.DecisionResult`."""
     show_expected = result.criterion != C.EXPECTED_VALUE_NAME
+    has_feasible = "feasible" in result.table
     header = Text.assemble(
         ("DecisionResult", "bold"),
         (" · ", "dim"),
@@ -254,6 +263,8 @@ def build_decision_renderable(result: DecisionResult) -> Group:
     table.add_column("regret", justify="right", no_wrap=True)
     table.add_column("P(best)", justify="right", no_wrap=True)
     table.add_column("ESS", justify="right", no_wrap=True)
+    if has_feasible:
+        table.add_column("feasible", justify="right", no_wrap=True)
 
     actions = list(result.table.coords[C.ACTION_DIM].values)
     scores = np.asarray(result.table["score"].values, dtype=np.float64)
@@ -264,12 +275,19 @@ def build_decision_renderable(result: DecisionResult) -> Group:
     regret = np.asarray(result.table["expected_regret"].values, dtype=np.float64)
     prob_best = np.asarray(result.table["prob_best"].values, dtype=np.float64)
     ess = np.asarray(result.table["ess"].values, dtype=np.float64)
+    feasible = (
+        np.asarray(result.table["feasible"].values, dtype=bool)
+        if has_feasible
+        else None
+    )
 
     for idx, action in enumerate(actions):
         is_best = bool(action == result.best_action)
+        is_feasible = bool(feasible[idx]) if feasible is not None else True
+        act_style = "bold" if is_best else ("" if is_feasible else "dim")
         act_cell = Text.assemble(
             ("* ", "bold green") if is_best else ("  ", ""),
-            (str(action), "bold" if is_best else ""),
+            (str(action), act_style),
         )
         score_cell = _rich_val_se(
             _fmt_num(float(scores[idx])), _fmt_se(float(mc_se[idx])), bold=is_best
@@ -297,6 +315,12 @@ def build_decision_renderable(result: DecisionResult) -> Group:
                 Text(_fmt_ess(ess_val), style=ess_style),
             ]
         )
+        if has_feasible:
+            row.append(
+                Text("yes", style="green")
+                if is_feasible
+                else Text("no", style="dim red")
+            )
         table.add_row(*row)
 
     parts: list[RenderableType] = [
@@ -310,10 +334,13 @@ def build_decision_renderable(result: DecisionResult) -> Group:
 def format_decision_html(result: DecisionResult) -> str:
     """Render :class:`wager.DecisionResult` as self-contained semantic HTML."""
     show_expected = result.criterion != C.EXPECTED_VALUE_NAME
+    has_feasible = "feasible" in result.table
     cols = [C.ACTION_DIM, "score ± se", "diff ± se"]
     if show_expected:
         cols.append("expected")
     cols.extend(["regret", "P(best)", "ESS"])
+    if has_feasible:
+        cols.append("feasible")
     thead = "".join(f"<th>{_esc(c)}</th>" for c in cols)
 
     actions = list(result.table.coords[C.ACTION_DIM].values)
@@ -325,11 +352,22 @@ def format_decision_html(result: DecisionResult) -> str:
     regret = np.asarray(result.table["expected_regret"].values, dtype=np.float64)
     prob_best = np.asarray(result.table["prob_best"].values, dtype=np.float64)
     ess = np.asarray(result.table["ess"].values, dtype=np.float64)
+    feasible = (
+        np.asarray(result.table["feasible"].values, dtype=bool)
+        if has_feasible
+        else None
+    )
 
     rows_html: list[str] = []
     for idx, action in enumerate(actions):
         is_best = bool(action == result.best_action)
-        row_cls = ' class="wager-best"' if is_best else ""
+        is_feasible = bool(feasible[idx]) if feasible is not None else True
+        if is_best:
+            row_cls = ' class="wager-best"'
+        elif not is_feasible:
+            row_cls = ' class="wager-infeasible"'
+        else:
+            row_cls = ""
         star = '<span class="wager-star">★</span>' if is_best else ""
         score_td = _html_val_se(
             _fmt_num(float(scores[idx])), _fmt_se(float(mc_se[idx]))
@@ -364,6 +402,8 @@ def format_decision_html(result: DecisionResult) -> str:
                 f"<td>{ess_td}</td>",
             ]
         )
+        if has_feasible:
+            cells.append("<td>yes</td>" if is_feasible else "<td>no</td>")
         rows_html.append(f"<tr{row_cls}>{''.join(cells)}</tr>")
 
     best_badge = f"best: {_esc(result.best_action)}"
@@ -409,6 +449,7 @@ def build_comparison_renderable(result: ComparisonResult) -> Group:
         footer_style="bold",
         expand=False,
     )
+    has_feasible = "feasible" in result.table
     table.add_column(C.ACTION_DIM, footer="best", justify="left", no_wrap=True)
     for crit in criteria:
         table.add_column(
@@ -417,6 +458,8 @@ def build_comparison_renderable(result: ComparisonResult) -> Group:
             justify="right",
             no_wrap=True,
         )
+    if has_feasible:
+        table.add_column("feasible", footer="", justify="right", no_wrap=True)
 
     actions = list(result.table.coords[C.ACTION_DIM].values)
     scores = np.asarray(
@@ -427,9 +470,19 @@ def build_comparison_renderable(result: ComparisonResult) -> Group:
         result.table["mc_se"].transpose(C.CRITERION_DIM, C.ACTION_DIM).values,
         dtype=np.float64,
     )
+    feasible = (
+        np.asarray(
+            result.table["feasible"].isel({C.CRITERION_DIM: 0}).values, dtype=bool
+        )
+        if has_feasible
+        else None
+    )
 
     for a_idx, action in enumerate(actions):
-        row: list[RenderableType] = [Text(str(action))]
+        is_feasible = bool(feasible[a_idx]) if feasible is not None else True
+        row: list[RenderableType] = [
+            Text(str(action), style="" if is_feasible else "dim")
+        ]
         for c_idx, crit in enumerate(criteria):
             is_winner = bool(action == result.winners[crit])
             val_s = _fmt_num(float(scores[c_idx, a_idx]))
@@ -443,6 +496,12 @@ def build_comparison_renderable(result: ComparisonResult) -> Group:
             else:
                 cell = _rich_val_se(val_s, se_s)
             row.append(cell)
+        if has_feasible:
+            row.append(
+                Text("yes", style="green")
+                if is_feasible
+                else Text("no", style="dim red")
+            )
         table.add_row(*row)
 
     return Group(header, table)
@@ -467,12 +526,16 @@ def format_comparison_html(result: ComparisonResult) -> str:
         f"{status_badge}</div>"
     )
 
+    has_feasible = "feasible" in result.table
     thead = f"<th>{_esc(C.ACTION_DIM)}</th>" + "".join(
         f"<th>{_esc(crit)}</th>" for crit in criteria
     )
     tfoot = "<td>best</td>" + "".join(
         f"<td>{_esc(result.winners[crit])}</td>" for crit in criteria
     )
+    if has_feasible:
+        thead += "<th>feasible</th>"
+        tfoot += "<td></td>"
 
     actions = list(result.table.coords[C.ACTION_DIM].values)
     scores = np.asarray(
@@ -483,9 +546,18 @@ def format_comparison_html(result: ComparisonResult) -> str:
         result.table["mc_se"].transpose(C.CRITERION_DIM, C.ACTION_DIM).values,
         dtype=np.float64,
     )
+    feasible = (
+        np.asarray(
+            result.table["feasible"].isel({C.CRITERION_DIM: 0}).values, dtype=bool
+        )
+        if has_feasible
+        else None
+    )
 
     rows_html: list[str] = []
     for a_idx, action in enumerate(actions):
+        is_feasible = bool(feasible[a_idx]) if feasible is not None else True
+        row_cls = "" if is_feasible else ' class="wager-infeasible"'
         cells = [f"<td>{_esc(action)}</td>"]
         for c_idx, crit in enumerate(criteria):
             is_winner = bool(action == result.winners[crit])
@@ -500,7 +572,9 @@ def format_comparison_html(result: ComparisonResult) -> str:
                 )
             else:
                 cells.append(f"<td>{val_html}</td>")
-        rows_html.append(f"<tr>{''.join(cells)}</tr>")
+        if has_feasible:
+            cells.append("<td>yes</td>" if is_feasible else "<td>no</td>")
+        rows_html.append(f"<tr{row_cls}>{''.join(cells)}</tr>")
 
     return (
         f'<div class="wager-result">{_HTML_STYLE}{header_html}'
