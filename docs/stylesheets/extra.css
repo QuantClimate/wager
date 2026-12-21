@@ -126,6 +126,13 @@ html.dark {
     overflow-x: auto;
 }
 
+/* MyST-NB sets `font-weight: bold` on `span.pasted-text` for `{glue:text}`
+   roles, which bolds interpolated numbers inside body prose. Inherit the
+   surrounding font weight so glued values read seamlessly inline. */
+span.pasted-text {
+    font-weight: inherit;
+}
+
 /* The banner close button is a bare 1em lucide icon in a 16x24px box —
    well under the 44px touch-target floor. The button is absolutely
    positioned (top .8rem, right 1rem), so negative margins of half the
