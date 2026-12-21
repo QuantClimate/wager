@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import html
-import importlib
 import io
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+from qc_core import COLORS
 from rich import box
 from rich.console import Console, Group, RenderableType
 from rich.panel import Panel
@@ -21,23 +21,7 @@ if TYPE_CHECKING:
     from wager.voi import EVPIResult
 
 
-def _resolve_html_palette() -> tuple[str, str]:
-    """Return ``(accent, warning)`` hex colours.
-
-    Reads ``qc_core.plotting.COLORS`` when ``qc-core`` is installed, falling
-    back to the matching Calibrated Ledger defaults in :mod:`wager.config`.
-    """
-    try:
-        plotting = importlib.import_module("qc_core.plotting")
-        colors = plotting.COLORS
-    except (ImportError, AttributeError):
-        return (C.ACCENT_COLOR, C.WARNING_COLOR)
-    return (str(colors.oxblood), str(colors.cycle[2]))
-
-
-def _build_html_style() -> str:
-    accent, warning = _resolve_html_palette()
-    return f"""<style>
+_HTML_STYLE = f"""<style>
 .wager-result{{
   font-family:var(--sy-f-sys,system-ui,-apple-system,sans-serif);
   font-size:.875rem;line-height:1.45;margin:.5rem 0;max-width:100%
@@ -51,12 +35,12 @@ def _build_html_style() -> str:
   background:rgba(128,128,128,.14);white-space:nowrap
 }}
 .wager-badge-accent{{
-  background:var(--crimson-3,color-mix(in srgb,{accent} 13%,transparent));
-  color:var(--crimson-11,var(--crimson-9,{accent}));font-weight:600
+  background:var(--crimson-3,color-mix(in srgb,{COLORS.oxblood} 13%,transparent));
+  color:var(--crimson-11,var(--crimson-9,{COLORS.oxblood}));font-weight:600
 }}
 .wager-badge-warn{{
-  background:color-mix(in srgb,{warning} 16%,transparent);
-  color:{warning};font-weight:600
+  background:color-mix(in srgb,{COLORS.warning} 16%,transparent);
+  color:{COLORS.warning};font-weight:600
 }}
 .wager-scroll{{overflow-x:auto}}
 .wager-result table{{
@@ -74,21 +58,23 @@ def _build_html_style() -> str:
 .wager-result tfoot td{{
   border-bottom:1.5px solid rgba(128,128,128,.35);font-weight:600;font-size:.83rem
 }}
-.wager-best{{background:var(--crimson-3,color-mix(in srgb,{accent} 10%,transparent))}}
+.wager-best{{
+  background:var(--crimson-3,color-mix(in srgb,{COLORS.oxblood} 10%,transparent))
+}}
 .wager-best td:first-child{{
-  box-shadow:inset 3px 0 0 var(--crimson-9,{accent});font-weight:650
+  box-shadow:inset 3px 0 0 var(--crimson-9,{COLORS.oxblood});font-weight:650
 }}
 .wager-best-cell{{
-  background:var(--crimson-3,color-mix(in srgb,{accent} 10%,transparent));
+  background:var(--crimson-3,color-mix(in srgb,{COLORS.oxblood} 10%,transparent));
   font-weight:650
 }}
-.wager-star{{color:var(--crimson-9,{accent});font-weight:700;margin-right:.25rem}}
+.wager-star{{color:var(--crimson-9,{COLORS.oxblood});font-weight:700;margin-right:.25rem}}
 .wager-se{{opacity:.65;font-weight:400}}
 .wager-muted{{opacity:.55}}
-.wager-warn-val{{color:{warning};font-weight:600}}
+.wager-warn-val{{color:{COLORS.warning};font-weight:600}}
 .wager-warnings{{
-  margin-top:.45rem;padding:.35rem .65rem;border-left:3px solid {warning};
-  background:color-mix(in srgb,{warning} 10%,transparent);
+  margin-top:.45rem;padding:.35rem .65rem;border-left:3px solid {COLORS.warning};
+  background:color-mix(in srgb,{COLORS.warning} 10%,transparent);
   border-radius:0 4px 4px 0;font-size:.82rem
 }}
 .wager-warnings div+div{{margin-top:.2rem}}
@@ -97,9 +83,6 @@ def _build_html_style() -> str:
 }}
 .wager-evpi-key{{font-weight:500;opacity:.85;padding-right:1.5rem}}
 </style>"""
-
-
-_HTML_STYLE = _build_html_style()
 
 
 def _esc(value: Any) -> str:

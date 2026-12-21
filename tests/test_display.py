@@ -3,21 +3,14 @@
 from __future__ import annotations
 
 import io
-import types
 
 import numpy as np
-import pytest
 import xarray as xr
+from qc_core import COLORS
 from rich.console import Console
 
 from wager import CVaR, Decision, EVPIResult, ExpectedValue, MeanCVaR, from_callable
-from wager._display import (
-    _build_html_style,
-    _fmt_num,
-    _fmt_se,
-    _fmt_signed,
-    _resolve_html_palette,
-)
+from wager._display import _HTML_STYLE, _fmt_num, _fmt_se, _fmt_signed
 
 
 def _rich_ansi(obj: object) -> str:
@@ -243,19 +236,6 @@ def test_numeric_formatters_handle_negative_zero_and_nan() -> None:
     assert _fmt_signed(-1.5) == "-1.5"
 
 
-def test_html_style_injects_qc_core_palette_when_available(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    fake_colors = types.SimpleNamespace(
-        oxblood="#123456",
-        cycle=("#aaaaaa", "#bbbbbb", "#654321"),
-    )
-    fake_mod = types.SimpleNamespace(COLORS=fake_colors)
-    monkeypatch.setattr(
-        "wager._display.importlib.import_module", lambda _name: fake_mod
-    )
-
-    assert _resolve_html_palette() == ("#123456", "#654321")
-    style = _build_html_style()
-    assert "#123456" in style
-    assert "#654321" in style
+def test_html_style_injects_qc_core_palette() -> None:
+    assert COLORS.oxblood in _HTML_STYLE
+    assert COLORS.warning in _HTML_STYLE
