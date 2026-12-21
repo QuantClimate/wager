@@ -5,9 +5,11 @@ from __future__ import annotations
 from typing import Protocol, Self, runtime_checkable
 
 import numpy as np
+from beartype import beartype as typechecker
+from jaxtyping import Float, Real, jaxtyped
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from scipy.interpolate import BSpline
-from scipy.linalg import cho_factor, cho_solve
+from scipy.linalg import eigh, solve_triangular
 
 from wager._dims import require_finite
 from wager.config import Constants as C
@@ -32,43 +34,27 @@ class Smoother(Protocol):
 
     def fit_predict(
         self,
-        x_train: np.ndarray,
-        y_train: np.ndarray,
-        x_test: np.ndarray,
-    ) -> np.ndarray:
+        x_train: Real[np.ndarray, "n_train n_features"],
+        y_train: Real[np.ndarray, "n_train n_actions"],
+        x_test: Real[np.ndarray, "n_test n_features"],
+    ) -> Float[np.ndarray, "n_test n_actions"]:
         """Fit on ``(x_train, y_train)`` and predict ``E[Y | X]`` at ``x_test``."""
         ...
 
 
-def _validate_smoother_inputs(
-    x_train: np.ndarray,
-    y_train: np.ndarray,
-    x_test: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _prepare_smoother_inputs(
+    x_train: Real[np.ndarray, "n_train n_features"],
+    y_train: Real[np.ndarray, "n_train n_actions"],
+    x_test: Real[np.ndarray, "n_test n_features"],
+) -> tuple[
+    Float[np.ndarray, "n_train n_features"],
+    Float[np.ndarray, "n_train n_actions"],
+    Float[np.ndarray, "n_test n_features"],
+]:
     x_tr = np.asarray(x_train, dtype=np.float64)
     y_tr = np.asarray(y_train, dtype=np.float64)
     x_te = np.asarray(x_test, dtype=np.float64)
 
-    if x_tr.ndim != 2 or x_te.ndim != 2:
-        raise ValueError(
-            "x_train and x_test must be 2D arrays with shape (n_samples, n_features); "
-            f"got {x_tr.shape} and {x_te.shape}."
-        )
-    if y_tr.ndim != 2:
-        raise ValueError(
-            f"y_train must be a 2D array with shape (n_samples, n_actions); "
-            f"got {y_tr.shape}."
-        )
-    if x_tr.shape[0] != y_tr.shape[0]:
-        raise ValueError(
-            f"x_train ({x_tr.shape[0]}) and y_train ({y_tr.shape[0]}) must have the "
-            "same number of rows."
-        )
-    if x_tr.shape[1] != x_te.shape[1]:
-        raise ValueError(
-            f"x_train ({x_tr.shape[1]}) and x_test ({x_te.shape[1]}) must have the "
-            "same number of features."
-        )
     if x_tr.shape[0] < 2:
         raise ValueError(f"x_train requires at least 2 rows, got {x_tr.shape[0]}.")
     if x_tr.shape[1] == 0 or y_tr.shape[1] == 0 or x_te.shape[0] == 0:
@@ -81,8 +67,8 @@ def _validate_smoother_inputs(
 
 
 def _column_spline_block(
-    col_train: np.ndarray,
-    col_test: np.ndarray,
+    col_train: Float[np.ndarray, " n_train"],
+    col_test: Float[np.ndarray, " n_test"],
     *,
     n_basis: int,
     degree: int,
@@ -140,8 +126,8 @@ def _column_spline_block(
 
 
 def _pairwise_interaction_blocks(
-    x_train: np.ndarray,
-    x_test: np.ndarray,
+    x_train: Float[np.ndarray, "n_train n_features"],
+    x_test: Float[np.ndarray, "n_test n_features"],
     active_cols: list[int],
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
     """Build centred, penalised pairwise product terms for low-D predictors."""
@@ -149,29 +135,24 @@ def _pairwise_interaction_blocks(
     if n_active < 2 or n_active > C.MAX_INTERACTION_DIM:
         return None
 
-    z_train_cols: list[np.ndarray] = []
-    z_test_cols: list[np.ndarray] = []
-    for j in active_cols:
-        col_tr = x_train[:, j]
-        lo, hi = float(np.min(col_tr)), float(np.max(col_tr))
-        mean = float(np.mean(col_tr))
-        sd = float(np.std(col_tr))
-        scale = sd if sd > 0.0 else 1.0
-        z_train_cols.append((col_tr - mean) / scale)
-        z_test_cols.append((np.clip(x_test[:, j], lo, hi) - mean) / scale)
+    sub_tr = x_train[:, active_cols]
+    sub_te = x_test[:, active_cols]
+    lo = sub_tr.min(axis=0)
+    hi = sub_tr.max(axis=0)
+    mean = sub_tr.mean(axis=0)
+    sd = sub_tr.std(axis=0)
+    scale = np.where(sd > 0.0, sd, 1.0)
 
-    inter_tr: list[np.ndarray] = []
-    inter_te: list[np.ndarray] = []
-    for i in range(n_active):
-        for j in range(i + 1, n_active):
-            prod_tr = z_train_cols[i] * z_train_cols[j]
-            prod_te = z_test_cols[i] * z_test_cols[j]
-            mu = float(np.mean(prod_tr))
-            inter_tr.append(prod_tr - mu)
-            inter_te.append(prod_te - mu)
+    z_tr = (sub_tr - mean) / scale
+    z_te = (np.clip(sub_te, lo, hi) - mean) / scale
 
-    b_train = np.column_stack(inter_tr)
-    b_test = np.column_stack(inter_te)
+    i_idx, j_idx = np.triu_indices(n_active, k=1)
+    prod_tr = z_tr[:, i_idx] * z_tr[:, j_idx]
+    prod_te = z_te[:, i_idx] * z_te[:, j_idx]
+    mu = prod_tr.mean(axis=0, keepdims=True)
+    b_train = prod_tr - mu
+    b_test = prod_te - mu
+
     pen = np.eye(b_train.shape[1], dtype=np.float64)
     gram_norm = float(np.linalg.norm(b_train.T @ b_train, ord="fro"))
     pen_norm = float(np.linalg.norm(pen, ord="fro"))
@@ -181,56 +162,62 @@ def _pairwise_interaction_blocks(
 
 
 def _solve_gcv_penalised(
-    design_train: np.ndarray,
-    design_test: np.ndarray,
-    penalty: np.ndarray,
-    y_train: np.ndarray,
-) -> np.ndarray:
-    """Solve penalised least squares with per-action GCV smoothing selection."""
+    design_train: Float[np.ndarray, "n_train n_params"],
+    design_test: Float[np.ndarray, "n_test n_params"],
+    penalty: Float[np.ndarray, "n_params n_params"],
+    y_train: Float[np.ndarray, "n_train n_actions"],
+) -> Float[np.ndarray, "n_test n_actions"]:
+    """Solve penalised least squares via Demmler-Reinsch GCV broadcasting."""
     n_train, n_params = design_train.shape
     n_actions = y_train.shape[1]
 
     q_mat, r_mat = np.linalg.qr(design_train, mode="reduced")
-    r_gram = r_mat.T @ r_mat
+    g_0 = r_mat.T @ r_mat + C.SPLINE_RIDGE_EPS * np.eye(n_params, dtype=np.float64)
     z_y = q_mat.T @ y_train
-    rty = r_mat.T @ z_y
 
     total_sq = np.sum(y_train * y_train, axis=0)
     proj_sq = np.sum(z_y * z_y, axis=0)
     orth_rss = np.maximum(total_sq - proj_sq, 0.0)
 
-    # Search from largest (smoothest) to smallest lambda so ties favour smoothness
+    # Demmler-Reinsch simultaneous diagonalisation: W^T G_0 W = I, W^T S W = diag(d)
+    l_chol = np.linalg.cholesky(g_0)
+    tmp = solve_triangular(l_chol, penalty, lower=True, check_finite=False)
+    s_tilde = solve_triangular(l_chol, tmp.T, lower=True, check_finite=False)
+    s_tilde = 0.5 * (s_tilde + s_tilde.T)
+    eigvals, u_mat = eigh(s_tilde, check_finite=False)
+    d_vals = np.maximum(eigvals, 0.0)
+    w_mat = solve_triangular(l_chol.T, u_mat, lower=False, check_finite=False)
+
+    rw = r_mat @ w_mat
+    b0 = rw.T @ z_y
+
+    # Search descending lambdas so np.argmin breaks ties towards smoother fits
     lambdas = np.geomspace(1e6, 1e-6, C.DEFAULT_GCV_GRID_SIZE)
-    eye = np.eye(n_params, dtype=np.float64)
-    r_t = r_mat.T
+    shrink = 1.0 / (1.0 + lambdas[:, np.newaxis] * d_vals[np.newaxis, :])
 
-    best_gcv = np.full(n_actions, np.inf, dtype=np.float64)
-    best_beta = np.zeros((n_params, n_actions), dtype=np.float64)
-    best_beta[0, :] = np.mean(y_train, axis=0)
+    edf = shrink @ np.sum(rw * rw, axis=0)
+    denom = 1.0 - edf / n_train
+    valid = denom > 1e-6
+    safe_denom = np.where(valid, denom, 1.0)
 
-    for lam in lambdas:
-        system = r_gram + lam * penalty + C.SPLINE_RIDGE_EPS * eye
-        try:
-            cho = cho_factor(system, lower=True, check_finite=False)
-        except np.linalg.LinAlgError:
-            continue
+    # Fitted coordinates in Q-basis for all (lambda, r, action) in one broadcast
+    scaled_b0 = shrink[:, :, np.newaxis] * b0[np.newaxis, :, :]
+    fitted_z = np.matmul(rw[np.newaxis, :, :], scaled_b0)
+    resid = fitted_z - z_y[np.newaxis, :, :]
+    rss = orth_rss[np.newaxis, :] + np.sum(resid * resid, axis=1)
+    gcv = np.where(
+        valid[:, np.newaxis],
+        (rss / n_train) / (safe_denom[:, np.newaxis] ** 2),
+        np.inf,
+    )
 
-        beta = cho_solve(cho, rty, check_finite=False)
-        # edf = tr(X H^{-1} X^T) = tr(R H^{-1} R^T)
-        h_inv_rt = cho_solve(cho, r_t, check_finite=False)
-        edf = float(np.sum(r_t * h_inv_rt))
-        denom = 1.0 - edf / n_train
-        if denom <= 1e-6:
-            continue
+    best_g = np.argmin(gcv, axis=0)
+    best_beta = w_mat @ (shrink[best_g].T * b0)
 
-        resid_in_col = r_mat @ beta - z_y
-        rss = orth_rss + np.sum(resid_in_col * resid_in_col, axis=0)
-        gcv = (rss / n_train) / (denom * denom)
-
-        improved = gcv < best_gcv
-        if np.any(improved):
-            best_gcv[improved] = gcv[improved]
-            best_beta[:, improved] = beta[:, improved]
+    invalid_actions = ~np.isfinite(gcv[best_g, np.arange(n_actions)])
+    if np.any(invalid_actions):
+        best_beta[:, invalid_actions] = 0.0
+        best_beta[0, invalid_actions] = np.mean(y_train[:, invalid_actions], axis=0)
 
     return design_test @ best_beta
 
@@ -265,14 +252,15 @@ class PenalisedSpline(BaseModel):
             return f"penalised_spline(k={self.n_basis})"
         return f"penalised_spline(k={self.n_basis}, d={self.degree})"
 
+    @jaxtyped(typechecker=typechecker)
     def fit_predict(
         self,
-        x_train: np.ndarray,
-        y_train: np.ndarray,
-        x_test: np.ndarray,
-    ) -> np.ndarray:
+        x_train: Real[np.ndarray, "n_train n_features"],
+        y_train: Real[np.ndarray, "n_train n_actions"],
+        x_test: Real[np.ndarray, "n_test n_features"],
+    ) -> Float[np.ndarray, "n_test n_actions"]:
         """Fit additive penalised splines on ``(x_train, y_train)`` for ``x_test``."""
-        x_tr, y_tr, x_te = _validate_smoother_inputs(x_train, y_train, x_test)
+        x_tr, y_tr, x_te = _prepare_smoother_inputs(x_train, y_train, x_test)
         n_train, n_features = x_tr.shape
         n_test = x_te.shape[0]
 

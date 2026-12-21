@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from jaxtyping import TypeCheckError
 from pydantic import ValidationError
 from scipy.stats import norm
 
@@ -51,13 +52,13 @@ def test_smoother_protocol_and_validation() -> None:
 
     x = np.linspace(0.0, 1.0, 20)[:, np.newaxis]
     y = np.column_stack([x[:, 0], np.ones(20)])
-    with pytest.raises(ValueError, match="2D arrays"):
+    with pytest.raises(TypeCheckError):
         spline.fit_predict(x[:, 0], y, x)
-    with pytest.raises(ValueError, match="2D array"):
+    with pytest.raises(TypeCheckError):
         spline.fit_predict(x, y[:, 0], x)
-    with pytest.raises(ValueError, match="same number of rows"):
+    with pytest.raises(TypeCheckError):
         spline.fit_predict(x, y[:10], x)
-    with pytest.raises(ValueError, match="same number of features"):
+    with pytest.raises(TypeCheckError):
         spline.fit_predict(x, y, np.ones((5, 2)))
     with pytest.raises(ValueError, match="at least 2 rows"):
         spline.fit_predict(x[:1], y[:1], x)
@@ -67,6 +68,13 @@ def test_smoother_protocol_and_validation() -> None:
     bad[0, 0] = np.nan
     with pytest.raises(ValueError, match="non-finite"):
         spline.fit_predict(bad, y, x)
+
+    # Integer arrays satisfy Real[np.ndarray, ...] and return float64 predictions
+    int_x = np.array([[0], [1], [0], [1]], dtype=np.int64)
+    int_y = np.array([[10], [20], [10], [20]], dtype=np.int64)
+    int_pred = spline.fit_predict(int_x, int_y, np.array([[0], [1]], dtype=np.int64))
+    assert int_pred.dtype == np.float64
+    np.testing.assert_allclose(int_pred[:, 0], [10.0, 20.0], atol=1e-4)
 
 
 def test_penalised_spline_nonlinear_constant_discrete_and_extrapolation() -> None:
