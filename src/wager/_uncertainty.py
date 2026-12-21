@@ -63,7 +63,8 @@ def _influence_cvar(criterion: CVaR, data: np.ndarray) -> np.ndarray:
 def _influence_mean_cvar(criterion: MeanCVaR, data: np.ndarray) -> np.ndarray:
     psi_ev = _influence_ev(ExpectedValue(), data)
     psi_cvar = _influence_cvar(CVaR(alpha=criterion.alpha), data)
-    assert psi_ev is not None and psi_cvar is not None
+    assert psi_ev is not None
+    assert psi_cvar is not None
     w = criterion.risk_weight
     return (1.0 - w) * psi_ev + w * psi_cvar
 
@@ -93,7 +94,7 @@ def _bootstrap_uncertainty(
             payoffs.transpose(*C.MCMC_DIMS, C.ACTION_DIM).values, dtype=np.float64
         )
         n_chains, n_draws, n_actions = arr.shape
-        block = max(1, int(round(n_draws ** (1.0 / 3.0))))
+        block = max(1, round(n_draws ** (1.0 / 3.0)))
         chain_iters = [
             CircularBlockBootstrap(
                 block, arr[c], seed=C.DEFAULT_BOOT_SEED + c
