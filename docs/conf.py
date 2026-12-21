@@ -20,6 +20,7 @@ extensions = [
     "sphinx_design",
     "sphinx_codeautolink",  # link API names in example code to the reference
     "sphinx_sitemap",  # emit sitemap.xml
+    "sphinxcontrib.bibtex",  # BibTeX citations via {cite:t} and refs.bib
     "sphinxext.opengraph",  # og: link-preview metadata
 ]
 
@@ -85,6 +86,10 @@ napoleon_numpy_docstring = False
 numfig = True
 math_eqref_format = "Eq. {number}"
 math_numfig = False
+
+# -- Citations (sphinxcontrib-bibtex) ----------------------------------------
+bibtex_bibfiles = ["refs.bib"]
+bibtex_reference_style = "author_year"
 
 # -- sphinx-codeautolink -----------------------------------------------------
 codeautolink_autodoc_inject = True
