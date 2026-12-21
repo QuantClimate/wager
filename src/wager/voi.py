@@ -271,7 +271,36 @@ def cross_fitted_voi(
 
 
 class EVPPIResult(BaseModel):
-    """Expected Value of Partial Perfect Information estimate."""
+    """Expected Value of Partial Perfect Information estimate.
+
+    Estimated via chain-aware cross-fitted conditional-expectation regression
+    following Strong, Oakley, and Brennan (2014). The point estimate ``value``
+    is intentionally left unclamped so zero-information parameters remain
+    unbiased alongside ``mc_se``.
+
+    Attributes:
+        params: Belief parameter names whose uncertainty is resolved.
+        sense: Decision optimisation direction (``"maximise"`` for payoffs,
+            ``"minimise"`` for positive losses).
+        smoother: Human-readable identifier of the :class:`Smoother` used to
+            estimate conditional expectations.
+        value: Unclamped cross-fitted EVPPI estimate in native outcome units
+            (positive values indicate gain from learning ``params``).
+        mc_se: Paired Monte Carlo standard error of ``value``, accounting for
+            MCMC chain autocorrelation when present.
+        ess: Split-chain effective sample size supporting ``value`` (or ``NaN``
+            when unavailable).
+        current_score: Expected outcome of the optimal action under current
+            uncertainty, in native payoff or positive-loss units.
+        partial_info_score: Expected outcome under the out-of-fold policy that
+            observes ``params`` before acting, in native units.
+        r_squared: Out-of-fold coefficient of determination per action
+            (``dims=("action",)``); ``NaN`` for deterministic/constant actions.
+        n_folds: Number of cross-fitting folds used (equals ``n_chains`` for
+            multi-chain MCMC beliefs).
+        n_features: Total scalar predictor columns extracted from ``params``
+            after flattening any trailing domain coordinates.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid", arbitrary_types_allowed=True)
 
@@ -341,7 +370,35 @@ def evppi(
     smoother: Smoother | None = None,
     n_folds: int = C.DEFAULT_CV_FOLDS,
 ) -> EVPPIResult:
-    """Compute Expected Value of Partial Perfect Information via cross-fitting."""
+    """Compute Expected Value of Partial Perfect Information via cross-fitting.
+
+    Args:
+        payoffs: Canonical higher-is-better payoff array with dimensions
+            ``(*sample_dims, "action")``.
+        belief: :class:`Belief` containing the parameters named in ``params``.
+        params: Single parameter name or sequence of parameter names in
+            ``belief`` whose uncertainty is resolved before acting.
+        sample_dims: Canonical sample dimensions (``("sample",)`` or
+            ``("chain", "draw")``).
+        sense: Native optimisation direction (``"maximise"`` or
+            ``"minimise"``) used to orient reported scores.
+        smoother: Conditional-expectation estimator implementing
+            :class:`Smoother`. Defaults to :class:`PenalisedSpline`.
+        n_folds: Number of contiguous folds for flat or single-chain draws.
+            Ignored for multi-chain MCMC draws, which always split by chain.
+
+    Returns:
+        An :class:`EVPPIResult` holding the unclamped cross-fitted estimate,
+        paired Monte Carlo uncertainty, and per-action out-of-fold ``R²``
+        diagnostics.
+
+    Raises:
+        ValueError: If ``params`` is empty or contains duplicates, if any
+            selected parameter contains non-finite values, or if fewer than 4
+            draws are available.
+        KeyError: If any name in ``params`` is absent from ``belief``.
+        TypeError: If ``smoother`` does not implement :class:`Smoother`.
+    """
     resolved_params, predictors = _extract_belief_predictors(belief, params)
     est = cross_fitted_voi(
         payoffs,

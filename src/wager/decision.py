@@ -399,7 +399,32 @@ class Decision:
         smoother: Smoother | None = None,
         n_folds: int = C.DEFAULT_CV_FOLDS,
     ) -> EVPPIResult:
-        """Compute Expected Value of Partial Perfect Information for ``params``."""
+        """Compute Expected Value of Partial Perfect Information for ``params``.
+
+        Estimates the expected gain from resolving uncertainty in the specified
+        subset of belief parameters before choosing an action, using
+        chain-aware cross-fitted conditional-expectation regression under
+        :class:`ExpectedValue`.
+
+        Args:
+            params: Single parameter name or sequence of parameter names in
+                ``self.belief``. Trailing non-sample dimensions on selected
+                variables are flattened into predictor columns.
+            smoother: Conditional-expectation estimator implementing
+                :class:`Smoother`. Defaults to :class:`PenalisedSpline`.
+            n_folds: Number of contiguous folds used on flat or single-chain
+                draws (multi-chain MCMC draws always split by chain).
+
+        Returns:
+            An :class:`EVPPIResult` containing the unclamped cross-fitted
+            estimate, paired Monte Carlo standard error, effective sample size,
+            and per-action out-of-fold ``R²`` fit diagnostics.
+
+        Raises:
+            ValueError: If this decision has no attached :class:`Belief`, if
+                ``params`` is empty or duplicated, or if draws are invalid.
+            KeyError: If any parameter in ``params`` is not in ``self.belief``.
+        """
         if self._belief is None:
             raise ValueError(
                 "Decision.evppi() requires a Belief. Construct Decision with a "
