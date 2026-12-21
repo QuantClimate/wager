@@ -11,6 +11,7 @@ from pydantic import ValidationError
 import wager
 from wager import (
     CARA,
+    Belief,
     CVaR,
     Decision,
     ExpectedValue,
@@ -83,10 +84,9 @@ def test_multidim_datatree_loss_and_scalar_broadcast() -> None:
         return blended.sum(dim="horizon")
 
     problem = Decision(
-        dt,
+        Belief.from_datatree(dt, group="posterior_predictive"),
         actions=[0.0, 0.5, 1.0],
         loss=cost,
-        group="posterior_predictive",
     )
     assert problem.n_chains == 2
     assert problem.n_samples == 100
@@ -128,10 +128,17 @@ def test_from_callable_and_validation_errors() -> None:
 
     ds = xr.Dataset({"x": (("sample", "horizon"), np.ones((4, 3)))})
     with pytest.raises(ValueError, match="unreduced dim"):
-        Decision(ds, actions=["a"], payoff=lambda _a, d: d["x"])
+        Decision(Belief.from_dataset(ds), actions=["a"], payoff=lambda _a, d: d["x"])
+
+    with pytest.raises(ValidationError):
+        Decision(ds, actions=["a"], payoff=lambda _a, d: d["x"])  # ty: ignore[invalid-argument-type]
 
     with pytest.raises(ValueError, match="Duplicate"):
-        Decision({"x": [1.0, 2.0]}, actions=["a", "a"], payoff=lambda _a, d: d["x"])
+        Decision(
+            Belief.from_mapping({"x": [1.0, 2.0]}),
+            actions=["a", "a"],
+            payoff=lambda _a, d: d["x"],
+        )
     with pytest.raises(ValueError, match="non-finite"):
         Decision.from_payoffs({"a": [1.0, np.nan]})
 
@@ -143,7 +150,12 @@ def test_from_callable_and_validation_errors() -> None:
     assert Decision.from_payoffs(da).solve().best_action == "high"
 
     df = pd.DataFrame({"cheap": [1.0, 2.0], "expensive": [10.0, 12.0]})
-    assert Decision.from_losses(df).solve().best_action == "cheap"
+    assert Decision.from_dataframe(df, sense="minimise").solve().best_action == "cheap"
+    assert Decision.from_dataframe(df).solve().best_action == "expensive"
+    with pytest.raises(ValidationError):
+        Decision.from_losses(df)  # ty: ignore[invalid-argument-type]
+    with pytest.raises(TypeError, match="to_dataarray"):
+        Decision.from_payoffs(xr.Dataset({"a": (("sample",), [1.0, 2.0])}))
 
 
 def test_version_exposed() -> None:

@@ -47,11 +47,11 @@ def net_profit(order_qty: int, draws: xr.Dataset) -> xr.DataArray:
     return (14.0 * sold - 6.0 * order_qty).sum(dim="store")
 
 
+demand_belief = wager.Belief.from_datatree(idata, group="posterior_predictive")
 inventory = wager.Decision(
-    idata,
+    demand_belief,
     actions=[70, 90, 110, 130, 150],
     payoff=net_profit,
-    group="posterior_predictive",
 )
 
 # %% [markdown]
@@ -113,11 +113,11 @@ def hedging_cost(hedge_ratio: float, draws: xr.Dataset) -> xr.DataArray | float:
     return (blended * discount).sum(dim="horizon")
 
 
+fuel_belief = wager.Belief.from_datatree(forecast_dt, group="posterior_predictive")
 hedging = wager.Decision(
-    forecast_dt,
+    fuel_belief,
     actions=[0.0, 0.25, 0.5, 0.75, 1.0],
     loss=hedging_cost,
-    group="posterior_predictive",
 )
 
 print(hedging.solve(wager.CVaR(alpha=0.05)))

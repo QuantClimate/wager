@@ -12,8 +12,8 @@ pip install wager
 
 ## Core Architecture
 
-- **`Belief` & `as_belief`**: library-agnostic `xarray`-backed posterior container preserving `("chain", "draw")` and domain coordinates.
-- **`Criterion` & `from_callable`**: risk-aware scoring seam (`ExpectedValue`, `CVaR`, `MeanCVaR`, `CARA`).
+- **`Belief`**: library-agnostic `xarray`-backed posterior container with typed constructors (`from_datatree`, `from_dataset`, `from_dataframe`, `from_mapping`, ...) preserving `("chain", "draw")` and domain coordinates.
+- **`Criterion`, `DifferentiableCriterion`, & `from_callable`**: risk-aware scoring seam (`ExpectedValue`, `CVaR`, `MeanCVaR`, `CARA`).
 - **`Decision`**: immutable discrete decision problem with native payoff/loss framing, `solve()`, `compare()`, and `evpi()`.
 
 ```{toctree}

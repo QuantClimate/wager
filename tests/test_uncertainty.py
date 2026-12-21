@@ -5,7 +5,16 @@ from __future__ import annotations
 import numpy as np
 import xarray as xr
 
-from wager import CARA, CVaR, Decision, ExpectedValue, MeanCVaR, from_callable
+from wager import (
+    CARA,
+    Belief,
+    CVaR,
+    Decision,
+    DifferentiableCriterion,
+    ExpectedValue,
+    MeanCVaR,
+    from_callable,
+)
 
 
 def _ar1_chains(
@@ -86,7 +95,7 @@ def test_evpi_uses_chain_aware_ess() -> None:
     latent = _ar1_chains(rng, n_chains=4, n_draws=300, phi=0.8)
     ds = xr.Dataset({"z": (("chain", "draw"), latent)})
     problem = Decision(
-        ds,
+        Belief.from_dataset(ds),
         actions=["pos", "neg"],
         payoff=lambda a, d: d["z"] if a == "pos" else -d["z"],
     )
@@ -94,3 +103,28 @@ def test_evpi_uses_chain_aware_ess() -> None:
     assert res.value > 0.0
     assert res.mc_se > 0.0
     assert res.ess < problem.n_samples
+
+
+def test_custom_differentiable_criterion_uses_influence_seam() -> None:
+    class _ShiftedMean:
+        @property
+        def name(self) -> str:
+            return "shifted_mean"
+
+        def score(self, payoffs: xr.DataArray) -> xr.DataArray:
+            return payoffs.mean(dim="sample") + 1.0
+
+        def influence(self, payoffs: xr.DataArray) -> xr.DataArray:
+            return payoffs - payoffs.mean(dim="sample")
+
+    crit = _ShiftedMean()
+    assert isinstance(crit, DifferentiableCriterion)
+
+    rng = np.random.default_rng(19)
+    problem = Decision.from_payoffs(
+        {"a": rng.normal(0.0, 1.0, size=(2, 200)), "b": np.ones((2, 200))}
+    )
+    res = problem.solve(crit)
+    ev = problem.solve(ExpectedValue())
+    np.testing.assert_allclose(res.table["ess"].values, ev.table["ess"].values)
+    np.testing.assert_allclose(res.table["mc_se"].values, ev.table["mc_se"].values)

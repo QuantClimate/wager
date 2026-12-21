@@ -1,10 +1,11 @@
 """wager: Framework-agnostic Bayesian decision analysis and Value of Information."""
 
-from wager.beliefs import Belief, as_belief
+from wager.beliefs import Belief
 from wager.criteria import (
     CARA,
     Criterion,
     CVaR,
+    DifferentiableCriterion,
     ExpectedValue,
     MeanCVaR,
     from_callable,
@@ -20,10 +21,10 @@ __all__ = [
     "Criterion",
     "Decision",
     "DecisionResult",
+    "DifferentiableCriterion",
     "EVPIResult",
     "ExpectedValue",
     "MeanCVaR",
-    "as_belief",
     "from_callable",
 ]
 __version__ = "0.0.1"
