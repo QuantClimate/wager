@@ -48,9 +48,14 @@ class Constraint(BaseModel):
     """Feasibility bound on a :class:`Criterion` in the decision's native framing.
 
     Bounds ``lower`` and ``upper`` are evaluated against the criterion score in
-    the caller's native units (payoffs for ``sense="maximise"``, positive losses
-    for ``sense="minimise"``). An action is feasible iff
+    the caller's native units: payoffs when ``sense="maximise"`` and positive
+    losses when ``sense="minimise"``. An action is feasible iff
     ``lower <= score <= upper``.
+
+    Attributes:
+        criterion: Scoring rule evaluated for each candidate action.
+        lower: Optional inclusive lower bound in native outcome units.
+        upper: Optional inclusive upper bound in native outcome units.
     """
 
     model_config = _RESULT_CONFIG
@@ -66,6 +71,17 @@ class Constraint(BaseModel):
         lower: float | None = None,
         upper: float | None = None,
     ) -> None:
+        """Initialise a feasibility bound on ``criterion``.
+
+        Args:
+            criterion: Scoring rule implementing :class:`Criterion`.
+            lower: Optional inclusive lower bound on the native score.
+            upper: Optional inclusive upper bound on the native score.
+
+        Raises:
+            pydantic.ValidationError: If neither bound is given, either bound
+                is non-finite, or ``lower > upper``.
+        """
         super().__init__(criterion=criterion, lower=lower, upper=upper)
 
     @model_validator(mode="after")
@@ -95,7 +111,18 @@ class Constraint(BaseModel):
 
 
 class DecisionResult(BaseModel):
-    """Result of solving a discrete decision problem under a single criterion."""
+    """Result of solving a discrete decision problem under a single criterion.
+
+    Attributes:
+        best_action: Optimal feasible candidate action under ``criterion``.
+        best_score: Score of ``best_action`` in the decision's native framing.
+        criterion: Human-readable name of the evaluated :class:`Criterion`.
+        sense: Optimisation direction, either ``"maximise"`` or ``"minimise"``.
+        table: ``xarray.Dataset`` indexed by ``"action"`` holding ``score``,
+            ``mc_se``, ``diff``, ``diff_se``, ``expected``,
+            ``expected_regret``, ``prob_best``, ``ess``, and ``feasible`` when
+            constraints are supplied.
+    """
 
     model_config = _RESULT_CONFIG
 
@@ -118,7 +145,14 @@ class DecisionResult(BaseModel):
 
 
 class ComparisonResult(BaseModel):
-    """Side-by-side comparison of candidate actions across multiple criteria."""
+    """Side-by-side comparison of candidate actions across multiple criteria.
+
+    Attributes:
+        sense: Optimisation direction, either ``"maximise"`` or ``"minimise"``.
+        winners: Mapping from criterion label to its optimal feasible action.
+        table: ``xarray.Dataset`` indexed by ``("criterion", "action")``
+            concatenating each criterion's :attr:`DecisionResult.table`.
+    """
 
     model_config = _RESULT_CONFIG
 
@@ -128,6 +162,7 @@ class ComparisonResult(BaseModel):
 
     @property
     def unanimous(self) -> bool:
+        """Whether every compared criterion selects the same winning action."""
         return len(set(self.winners.values())) <= 1
 
     def __rich_console__(
@@ -143,7 +178,13 @@ class ComparisonResult(BaseModel):
 
 
 class Decision:
-    """Discrete Bayesian decision problem backed by an ``xarray.DataArray``."""
+    """Discrete Bayesian decision problem backed by an ``xarray.DataArray``.
+
+    Pairs a :class:`Belief`, a finite sequence of hashable candidate actions,
+    and either a payoff or positive-loss outcome model. Precomputed outcomes
+    can be ingested directly via :meth:`from_payoffs`, :meth:`from_losses`, or
+    :meth:`from_dataframe`.
+    """
 
     @validate_call(config=_BOUNDARY_CONFIG)
     def __init__(
@@ -154,6 +195,25 @@ class Decision:
         payoff: OutcomeFn | None = None,
         loss: OutcomeFn | None = None,
     ) -> None:
+        """Construct a discrete decision problem from a belief and outcome model.
+
+        Args:
+            belief: :class:`Belief` providing posterior or predictive draws.
+            actions: Non-empty sequence of unique, hashable candidate actions.
+            payoff: Callable ``(action, dataset) -> outcome`` returning higher-is-better
+                payoffs aligned with ``belief.sample_dims``. Mutually exclusive
+                with ``loss``.
+            loss: Callable ``(action, dataset) -> outcome`` returning lower-is-better
+                positive losses aligned with ``belief.sample_dims``. Mutually
+                exclusive with ``payoff``.
+
+        Raises:
+            ValueError: If neither or both of ``payoff`` and ``loss`` are
+                given, if ``actions`` is empty or has duplicates, or if an
+                outcome has unreduced dimensions, wrong shape, or non-finite
+                values.
+            TypeError: If any action is unhashable.
+        """
         if (payoff is None) == (loss is None):
             raise ValueError("Provide exactly one of `payoff` or `loss`.")
         resolved_actions = _validate_actions(actions)
@@ -199,7 +259,24 @@ class Decision:
         *,
         belief: Belief | None = None,
     ) -> Self:
-        """Construct a Decision from precomputed payoffs (higher is better)."""
+        """Construct a :class:`Decision` from precomputed higher-is-better payoffs.
+
+        Args:
+            payoffs: Mapping from action labels to 1D or 2D outcome arrays, or
+                an ``xarray.DataArray`` with sample dimensions and one action
+                dimension.
+            belief: Optional :class:`Belief` aligned with ``payoffs``, required
+                for :meth:`evppi` and simulator-based :meth:`evsi`.
+
+        Returns:
+            A payoff-framed :class:`Decision` with ``sense="maximise"``.
+
+        Raises:
+            ValueError: If outcomes contain non-finite values, have mismatched
+                shapes, or disagree with ``belief.n_samples``.
+            TypeError: If ``payoffs`` is a mapping of ``xarray.DataArray``
+                objects or an unsupported type.
+        """
         da, sample_dims, actions = _normalise_precomputed(payoffs)
         return cls._from_array(
             da, sample_dims, actions, sense="maximise", belief=belief
@@ -213,7 +290,24 @@ class Decision:
         *,
         belief: Belief | None = None,
     ) -> Self:
-        """Construct a Decision from precomputed losses (lower is better)."""
+        """Construct a :class:`Decision` from precomputed lower-is-better losses.
+
+        Args:
+            losses: Mapping from action labels to 1D or 2D loss arrays, or an
+                ``xarray.DataArray`` with sample dimensions and one action
+                dimension.
+            belief: Optional :class:`Belief` aligned with ``losses``, required
+                for :meth:`evppi` and simulator-based :meth:`evsi`.
+
+        Returns:
+            A loss-framed :class:`Decision` with ``sense="minimise"``.
+
+        Raises:
+            ValueError: If outcomes contain non-finite values, have mismatched
+                shapes, or disagree with ``belief.n_samples``.
+            TypeError: If ``losses`` is a mapping of ``xarray.DataArray``
+                objects or an unsupported type.
+        """
         da, sample_dims, actions = _normalise_precomputed(losses)
         return cls._from_array(
             da, sample_dims, actions, sense="minimise", belief=belief
@@ -227,7 +321,18 @@ class Decision:
         sense: Sense = "maximise",
         belief: Belief | None = None,
     ) -> Self:
-        """Construct a Decision from a Narwhals-supported DataFrame of outcomes."""
+        """Construct a :class:`Decision` from a Narwhals-supported DataFrame.
+
+        Args:
+            frame: Eager DataFrame whose columns correspond to candidate
+                actions and whose rows correspond to posterior draws.
+            sense: Optimisation direction, either ``"maximise"`` for payoffs or
+                ``"minimise"`` for positive losses. Defaults to ``"maximise"``.
+            belief: Optional :class:`Belief` aligned with ``frame``.
+
+        Returns:
+            A :class:`Decision` backed by the DataFrame outcomes.
+        """
         nw_frame = nw.from_native(frame, eager_only=True)
         da, sample_dims, actions = _normalise_mapping(
             {col: nw_frame[col].to_numpy() for col in nw_frame.columns}
@@ -262,26 +367,32 @@ class Decision:
 
     @property
     def belief(self) -> Belief | None:
+        """Attached :class:`Belief`, or ``None`` if built from precomputed outcomes."""
         return self._belief
 
     @property
     def actions(self) -> tuple[Any, ...]:
+        """Tuple of candidate actions in evaluation order."""
         return self._actions
 
     @property
     def sense(self) -> Sense:
+        """Native optimisation direction, either ``"maximise"`` or ``"minimise"``."""
         return self._sense
 
     @property
     def sample_dims(self) -> tuple[str, ...]:
+        """Canonical sample dimensions: ``('chain', 'draw')`` or ``('sample',)``."""
         return self._sample_dims
 
     @property
     def n_samples(self) -> int:
+        """Total number of posterior draws across all sample dimensions."""
         return int(np.prod([self._payoffs.sizes[d] for d in self._sample_dims]))
 
     @property
     def n_chains(self) -> int | None:
+        """Number of MCMC chains, or ``None`` for flat ``('sample',)`` decisions."""
         return (
             int(self._payoffs.sizes[C.CHAIN_DIM])
             if self._sample_dims == C.MCMC_DIMS
@@ -295,7 +406,7 @@ class Decision:
 
     @property
     def outcomes(self) -> xr.DataArray:
-        """Outcomes in caller's native sign (payoffs or positive losses)."""
+        """Outcomes in the caller's native sign, either payoffs or positive losses."""
         sign = 1.0 if self._sense == "maximise" else -1.0
         return (sign * self._payoffs).copy()
 
@@ -306,7 +417,23 @@ class Decision:
         *,
         constraints: Sequence[Constraint] = (),
     ) -> DecisionResult:
-        """Evaluate all actions under ``criterion`` (defaults to ExpectedValue)."""
+        """Evaluate all candidate actions under ``criterion`` and optional constraints.
+
+        Args:
+            criterion: Scoring rule implementing :class:`Criterion`. Defaults
+                to :class:`ExpectedValue`.
+            constraints: Optional sequence of :class:`Constraint` bounds
+                evaluated in the decision's native framing. Infeasible actions
+                are excluded from selection.
+
+        Returns:
+            A :class:`DecisionResult` identifying the best feasible action
+            together with paired uncertainty, regret, and optimality diagnostics.
+
+        Raises:
+            ValueError: If no candidate action satisfies ``constraints`` or if
+                ``criterion`` returns non-finite scores or unexpected dims.
+        """
         active: Criterion = ExpectedValue() if criterion is None else criterion
         stacked = stack_samples(self._payoffs, self._sample_dims)
         eval_crit, canon_vals, display_scores = _evaluate_criterion(
@@ -370,7 +497,23 @@ class Decision:
         *,
         constraints: Sequence[Constraint] = (),
     ) -> ComparisonResult:
-        """Compare candidate actions side-by-side across multiple criteria."""
+        """Compare candidate actions side-by-side across multiple criteria.
+
+        Args:
+            criteria: Sequence or labelled mapping of :class:`Criterion`
+                instances. Defaults to :class:`ExpectedValue`,
+                :class:`MeanCVaR`, and :class:`CVaR`.
+            constraints: Optional sequence of :class:`Constraint` bounds
+                applied consistently to every criterion.
+
+        Returns:
+            A :class:`ComparisonResult` summarising winners and per-criterion
+            tables.
+
+        Raises:
+            ValueError: If ``criteria`` is empty, contains duplicate names in a
+                sequence, or if no action satisfies ``constraints``.
+        """
         named = _resolve_criteria_map(criteria)
         if not named:
             raise ValueError("Provide at least one criterion to compare.")
@@ -389,7 +532,25 @@ class Decision:
 
     @validate_call(config=_BOUNDARY_CONFIG)
     def evpi(self, criterion: Criterion | None = None) -> EVPIResult:
-        """Compute Value of Perfect Information under a cash-invariant criterion."""
+        """Compute Value of Perfect Information under a cash-invariant criterion.
+
+        Evaluates ``rho(max_a Y_a) - max_a rho(Y_a)`` in canonical payoff space
+        with paired common-random-numbers uncertainty.
+
+        Args:
+            criterion: Cash-invariant :class:`Criterion` such as
+                :class:`ExpectedValue`, :class:`CVaR`, :class:`MeanCVaR`, or
+                :class:`CARA`. Defaults to :class:`ExpectedValue`.
+
+        Returns:
+            An :class:`EVPIResult` holding the perfect-information value,
+            paired Monte Carlo standard error, effective sample size, and
+            current versus perfect-information scores.
+
+        Raises:
+            TypeError: If ``criterion`` does not satisfy
+                :class:`CashInvariantCriterion`.
+        """
         return evpi(
             self._payoffs,
             sample_dims=self._sample_dims,

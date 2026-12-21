@@ -32,6 +32,7 @@ Judgement-call standards for reviewing changes in `wager`. Mechanical rules (lin
 ## Documentation
 
 - Follow `docs/standards/WRITING_STANDARDS.md` for prose style, precision, MyST-NB notebook output, and citation conventions.
+- Write Google-style docstrings (`Attributes:`, `Args:`, `Returns:`, `Raises:`) for every public class, Pydantic `BaseModel`, protocol, method, property, and function in `src/wager/`, matching `sphinx.ext.napoleon` in `docs/conf.py` and Ruff's `D` lint rules.
 
 ## Scope and PR discipline
 
