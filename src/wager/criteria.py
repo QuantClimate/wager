@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Protocol, runtime_checkable
+from typing import Literal, Protocol, runtime_checkable
 
 import numpy as np
 import xarray as xr
@@ -45,6 +45,20 @@ class DifferentiableCriterion(Criterion, Protocol):
 
     def influence(self, payoffs: xr.DataArray) -> xr.DataArray:
         """Return per-sample influence values preserving ``payoffs`` dims."""
+        ...
+
+
+@runtime_checkable
+class CashInvariantCriterion(Criterion, Protocol):
+    """Criterion satisfying cash (translation) invariance: ``rho(Y + c) = rho(Y) + c``.
+
+    Cash invariance guarantees that ``rho(max_a Y_a) - max_a rho(Y_a)`` is an
+    exact willingness to pay for perfect information in outcome units.
+    """
+
+    @property
+    def is_cash_invariant(self) -> Literal[True]:
+        """Return ``True`` to attest translation invariance in outcome units."""
         ...
 
 
@@ -138,6 +152,10 @@ class ExpectedValue(BaseModel):
     def name(self) -> str:
         return C.EXPECTED_VALUE_NAME
 
+    @property
+    def is_cash_invariant(self) -> Literal[True]:
+        return True
+
     def score(self, payoffs: xr.DataArray) -> xr.DataArray:
         arr = _validate_payoffs(payoffs)
         return arr.mean(dim=C.SAMPLE_DIM)
@@ -159,6 +177,10 @@ class CVaR(BaseModel):
     @property
     def name(self) -> str:
         return f"cvar({self.alpha:g})"
+
+    @property
+    def is_cash_invariant(self) -> Literal[True]:
+        return True
 
     def _cvar_and_quantile(self, data: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         n_samples = data.shape[0]
@@ -203,6 +225,10 @@ class MeanCVaR(BaseModel):
     def name(self) -> str:
         return f"mean_cvar({self.alpha:g}, w={self.risk_weight:g})"
 
+    @property
+    def is_cash_invariant(self) -> Literal[True]:
+        return True
+
     def score(self, payoffs: xr.DataArray) -> xr.DataArray:
         arr = _validate_payoffs(payoffs)
         ev = ExpectedValue().score(arr)
@@ -237,6 +263,10 @@ class CARA(BaseModel):
     @property
     def name(self) -> str:
         return f"cara({self.risk_aversion:g})"
+
+    @property
+    def is_cash_invariant(self) -> Literal[True]:
+        return True
 
     def score(self, payoffs: xr.DataArray) -> xr.DataArray:
         arr = _validate_payoffs(payoffs)

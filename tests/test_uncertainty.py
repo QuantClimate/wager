@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 import numpy as np
 import xarray as xr
 
 from wager import (
     CARA,
     Belief,
+    CashInvariantCriterion,
     CVaR,
     Decision,
     DifferentiableCriterion,
@@ -100,10 +103,45 @@ def test_evpi_uses_chain_aware_ess() -> None:
         actions=["pos", "neg"],
         payoff=lambda a, d: d["z"] if a == "pos" else -d["z"],
     )
-    res = problem.evpi()
-    assert res.value > 0.0
-    assert res.mc_se > 0.0
-    assert res.ess < problem.n_samples
+    for crit in (
+        None,
+        CVaR(alpha=0.10),
+        MeanCVaR(alpha=0.10, risk_weight=0.5),
+        CARA(risk_aversion=0.2),
+    ):
+        res = problem.evpi(crit)
+        assert res.value > 0.0
+        assert res.mc_se > 0.0
+        assert res.ess < problem.n_samples
+
+    # Custom non-differentiable cash-invariant criterion falls back to paired bootstrap
+    class _CashInvariantMedian:
+        @property
+        def name(self) -> str:
+            return "median"
+
+        @property
+        def is_cash_invariant(self) -> Literal[True]:
+            return True
+
+        def score(self, payoffs: xr.DataArray) -> xr.DataArray:
+            return payoffs.median(dim="sample")
+
+    med = _CashInvariantMedian()
+    assert isinstance(med, CashInvariantCriterion)
+    assert not isinstance(med, DifferentiableCriterion)
+
+    res_mcmc = problem.evpi(med)
+    assert res_mcmc.criterion == "median"
+    assert res_mcmc.value > 0.0
+    assert res_mcmc.mc_se > 0.0
+    assert np.isnan(res_mcmc.ess)
+
+    res_1d = Decision.from_payoffs(
+        {"pos": latent.ravel(), "neg": -latent.ravel()}
+    ).evpi(med)
+    assert res_1d.mc_se > 0.0
+    assert np.isnan(res_1d.ess)
 
 
 def test_custom_differentiable_criterion_uses_influence_seam() -> None:

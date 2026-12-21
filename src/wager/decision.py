@@ -380,9 +380,15 @@ class Decision:
         )
         return ComparisonResult(sense=self._sense, winners=winners, table=table)
 
-    def evpi(self) -> EVPIResult:
-        """Compute Expected Value of Perfect Information."""
-        return evpi(self._payoffs, sample_dims=self._sample_dims, sense=self._sense)
+    @validate_call(config=_BOUNDARY_CONFIG)
+    def evpi(self, criterion: Criterion | None = None) -> EVPIResult:
+        """Compute Value of Perfect Information under a cash-invariant criterion."""
+        return evpi(
+            self._payoffs,
+            sample_dims=self._sample_dims,
+            sense=self._sense,
+            criterion=criterion,
+        )
 
 
 def _identity_scores(scores: xr.DataArray) -> xr.DataArray:

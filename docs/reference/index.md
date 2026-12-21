@@ -10,6 +10,7 @@
    Belief
    Criterion
    DifferentiableCriterion
+   CashInvariantCriterion
    ExpectedValue
    CVaR
    MeanCVaR

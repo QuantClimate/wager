@@ -176,7 +176,7 @@ def test_evpi_result_payoff_loss_and_low_ess() -> None:
         }
     ).evpi()
     text = str(payoff_evpi)
-    assert "EVPI · maximise" in text
+    assert "EVPI · expected_value · maximise" in text
     assert "Current payoff" in text
     assert "Perfect-info payoff" in text
     assert "Low ESS" not in text
@@ -184,23 +184,40 @@ def test_evpi_result_payoff_loss_and_low_ess() -> None:
     assert "\x1b[" in _rich_ansi(payoff_evpi)
 
     low_loss_evpi = EVPIResult(
+        criterion="cvar(0.05)",
         sense="minimise",
         value=2.5,
         mc_se=0.3,
         ess=120.0,
-        expected_current=15.0,
-        expected_perfect_info=12.5,
+        current_score=15.0,
+        perfect_info_score=12.5,
     )
     text_low = str(low_loss_evpi)
-    assert "EVPI · minimise" in text_low
+    assert "EVPI · cvar(0.05) · minimise" in text_low
     assert "Current loss" in text_low
     assert "Perfect-info loss" in text_low
     assert "⚠ Low ESS (< 400): ESS = 120" in text_low
 
     html_low = low_loss_evpi._repr_html_()
+    assert "cvar(0.05)" in html_low
     assert "Current loss" in html_low
     assert "wager-warnings" in html_low
     assert "wager-warn-val" in html_low
+
+    boot_evpi = EVPIResult(
+        criterion="median",
+        sense="maximise",
+        value=1.2,
+        mc_se=0.1,
+        ess=float("nan"),
+        current_score=5.0,
+        perfect_info_score=6.2,
+    )
+    assert "Low ESS" not in str(boot_evpi)
+    assert "—" in str(boot_evpi)
+    html_boot = boot_evpi._repr_html_()
+    assert "wager-muted" in html_boot
+    assert "Low ESS" not in html_boot
 
 
 def test_html_escaping_and_rich_markup_safety() -> None:

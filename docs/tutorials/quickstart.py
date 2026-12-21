@@ -42,7 +42,10 @@ import wager
 # cost 6.0 to procure, so ordering too little forfeits margin of 8.0 per unit
 # whereas over-ordering incurs a sunk cost of 6.0 per unsold unit.
 #
-# Passing the `DataTree` to `wager.Belief.from_datatree` preserves the
+# In Bayesian decision theory, the distribution over unknown states is referred
+# to as the decision-maker's *belief*—here, simply the posterior-predictive
+# draws from the demand model. Passing the `DataTree` to
+# `wager.Belief.from_datatree` wraps those draws while preserving the
 # `("chain", "draw")` sampling structure together with the domain coordinate
 # `store`. The payoff function then operates directly on the named `xarray`
 # dimensions and sums net profit across both stores for each candidate order
@@ -174,12 +177,12 @@ inventory_evpi
 # %% tags=["remove-input"]
 inv_evpi_val = float(inventory_evpi.value)
 inv_evpi_se = float(inventory_evpi.mc_se)
-inv_evpi_pct = 100.0 * inv_evpi_val / float(inventory_evpi.expected_current)
+inv_evpi_pct = 100.0 * inv_evpi_val / float(inventory_evpi.current_score)
 
 glue("inv_evpi_val", inv_evpi_val, display=False)
 glue("inv_evpi_se", inv_evpi_se, display=False)
 glue("inv_evpi_pct", inv_evpi_pct, display=False)
-glue("inv_perfect_payoff", float(inventory_evpi.expected_perfect_info), display=False)
+glue("inv_perfect_payoff", float(inventory_evpi.perfect_info_score), display=False)
 
 # %% [markdown]
 # Eliminating demand uncertainty altogether would raise expected net profit from
@@ -277,8 +280,8 @@ hedging_evpi
 # %% tags=["remove-input"]
 hedge_evpi_val = float(hedging_evpi.value)
 hedge_evpi_se = float(hedging_evpi.mc_se)
-hedge_perfect_loss = float(hedging_evpi.expected_perfect_info)
-hedge_evpi_pct = 100.0 * hedge_evpi_val / float(hedging_evpi.expected_current)
+hedge_perfect_loss = float(hedging_evpi.perfect_info_score)
+hedge_evpi_pct = 100.0 * hedge_evpi_val / float(hedging_evpi.current_score)
 
 glue("hedge_evpi_val", hedge_evpi_val, display=False)
 glue("hedge_evpi_se", hedge_evpi_se, display=False)

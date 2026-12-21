@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from wager import (
     CARA,
+    CashInvariantCriterion,
     Criterion,
     CVaR,
     DifferentiableCriterion,
@@ -39,9 +40,22 @@ def test_protocol_and_from_callable() -> None:
         assert isinstance(crit, Criterion)
         assert isinstance(crit, DifferentiableCriterion)
 
+    cash_invariant = (
+        ExpectedValue(),
+        CVaR(alpha=0.05),
+        MeanCVaR(alpha=0.05, risk_weight=0.5),
+        CARA(risk_aversion=0.1),
+    )
+    for crit in cash_invariant:
+        assert isinstance(crit, CashInvariantCriterion)
+        assert crit.is_cash_invariant is True
+
+    assert not isinstance(ThresholdProbability(threshold=5.0), CashInvariantCriterion)
+
     p10 = from_callable(lambda p: p.quantile(0.10, dim="sample"), name="p10")
     assert isinstance(p10, Criterion)
     assert not isinstance(p10, DifferentiableCriterion)
+    assert not isinstance(p10, CashInvariantCriterion)
     assert p10.name == "p10"
 
     payoffs = _da(np.column_stack([np.arange(11.0), np.full(11, 5.0)]), ["a", "b"])
