@@ -31,7 +31,7 @@ Judgement-call standards for reviewing changes in `wager`. Mechanical rules (lin
 
 ## Documentation
 
-- Rarely `print(...)` output in documentation notebooks; prefer bare expressions for rich `_repr_html_()` displays and MyST-NB's `{glue:text}` for inline computed values.
+- Follow `docs/standards/WRITING_STANDARDS.md` for prose style, precision, MyST-NB notebook output, and citation conventions.
 
 ## Scope and PR discipline
 

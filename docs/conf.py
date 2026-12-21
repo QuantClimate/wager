@@ -44,6 +44,7 @@ exclude_patterns = [
     "**.ipynb_checkpoints",
     "agents/**",
     "adr/**",
+    "standards/**",
     "tutorials/_*.py",
 ]
 
