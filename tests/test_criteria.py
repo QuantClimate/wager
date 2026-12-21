@@ -7,7 +7,15 @@ import pytest
 import xarray as xr
 from pydantic import ValidationError
 
-from wager import CARA, Criterion, CVaR, ExpectedValue, MeanCVaR, from_callable
+from wager import (
+    CARA,
+    Criterion,
+    CVaR,
+    DifferentiableCriterion,
+    ExpectedValue,
+    MeanCVaR,
+    from_callable,
+)
 
 
 def _da(values: np.ndarray, actions: list[str] | None = None) -> xr.DataArray:
@@ -26,15 +34,23 @@ def test_protocol_and_from_callable() -> None:
     )
     for crit in criteria:
         assert isinstance(crit, Criterion)
+        assert isinstance(crit, DifferentiableCriterion)
 
     p10 = from_callable(lambda p: p.quantile(0.10, dim="sample"), name="p10")
     assert isinstance(p10, Criterion)
+    assert not isinstance(p10, DifferentiableCriterion)
     assert p10.name == "p10"
 
     payoffs = _da(np.column_stack([np.arange(11.0), np.full(11, 5.0)]), ["a", "b"])
     scores = p10.score(payoffs)
     assert scores.dims == ("action",)
     np.testing.assert_allclose(scores.values, [1.0, 5.0])
+
+    for crit in criteria:
+        psi = crit.influence(payoffs)
+        assert psi.dims == ("sample", "action")
+        assert list(psi.coords["action"].values) == ["a", "b"]
+        np.testing.assert_allclose(psi.mean(dim="sample").values, 0.0, atol=1e-12)
 
 
 def test_cvar_and_mean_cvar_properties() -> None:

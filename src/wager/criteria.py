@@ -34,6 +34,20 @@ class Criterion(Protocol):
         ...
 
 
+@runtime_checkable
+class DifferentiableCriterion(Criterion, Protocol):
+    """Criterion exposing an analytical per-sample influence function.
+
+    Criteria implementing :meth:`influence` receive exact chain-aware
+    influence-function MCSE and split-chain ESS rather than falling back to
+    paired block bootstrap.
+    """
+
+    def influence(self, payoffs: xr.DataArray) -> xr.DataArray:
+        """Return per-sample influence values preserving ``payoffs`` dims."""
+        ...
+
+
 class _CallableCriterion(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", arbitrary_types_allowed=True)
 
@@ -107,6 +121,10 @@ class ExpectedValue(BaseModel):
         arr = _validate_payoffs(payoffs)
         return arr.mean(dim=C.SAMPLE_DIM)
 
+    def influence(self, payoffs: xr.DataArray) -> xr.DataArray:
+        arr = _validate_payoffs(payoffs)
+        return arr - arr.mean(dim=C.SAMPLE_DIM)
+
 
 class CVaR(BaseModel):
     """Conditional Value-at-Risk (Expected Shortfall) on the lower payoff tail."""
@@ -121,9 +139,7 @@ class CVaR(BaseModel):
     def name(self) -> str:
         return f"cvar({self.alpha:g})"
 
-    def score(self, payoffs: xr.DataArray) -> xr.DataArray:
-        arr = _validate_payoffs(payoffs)
-        data = np.asarray(arr.values, dtype=np.float64)
+    def _cvar_and_quantile(self, data: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         n_samples = data.shape[0]
         sorted_data = np.sort(data, axis=0)
         # Exact continuous Rockafellar-Uryasev empirical CVaR over uniform draws
@@ -133,7 +149,21 @@ class CVaR(BaseModel):
         total = np.sum(sorted_data[:full], axis=0)
         if remainder > 0.0 and full < n_samples:
             total = total + remainder * sorted_data[full]
-        return _wrap_scores(arr, total / cutoff)
+        cvar = total / cutoff
+        q_alpha = sorted_data[min(full, n_samples - 1)]
+        return cvar, q_alpha
+
+    def score(self, payoffs: xr.DataArray) -> xr.DataArray:
+        arr = _validate_payoffs(payoffs)
+        cvar, _ = self._cvar_and_quantile(np.asarray(arr.values, dtype=np.float64))
+        return _wrap_scores(arr, cvar)
+
+    def influence(self, payoffs: xr.DataArray) -> xr.DataArray:
+        arr = _validate_payoffs(payoffs)
+        data = np.asarray(arr.values, dtype=np.float64)
+        cvar, q_alpha = self._cvar_and_quantile(data)
+        psi = q_alpha + np.minimum(data - q_alpha, 0.0) / self.alpha - cvar
+        return xr.DataArray(psi, dims=arr.dims, coords=arr.coords)
 
 
 class MeanCVaR(BaseModel):
@@ -157,6 +187,12 @@ class MeanCVaR(BaseModel):
         ev = ExpectedValue().score(arr)
         tail = CVaR(alpha=self.alpha).score(arr)
         return (1.0 - self.risk_weight) * ev + self.risk_weight * tail
+
+    def influence(self, payoffs: xr.DataArray) -> xr.DataArray:
+        arr = _validate_payoffs(payoffs)
+        psi_ev = ExpectedValue().influence(arr)
+        psi_cvar = CVaR(alpha=self.alpha).influence(arr)
+        return (1.0 - self.risk_weight) * psi_ev + self.risk_weight * psi_cvar
 
 
 class CARA(BaseModel):
@@ -190,3 +226,14 @@ class CARA(BaseModel):
         scaled = -self.risk_aversion * data
         ce = -(logsumexp(scaled, axis=0) - np.log(n_samples)) / self.risk_aversion
         return _wrap_scores(arr, ce)
+
+    def influence(self, payoffs: xr.DataArray) -> xr.DataArray:
+        arr = _validate_payoffs(payoffs)
+        if self.risk_aversion == 0.0:
+            return arr - arr.mean(dim=C.SAMPLE_DIM)
+        data = np.asarray(arr.values, dtype=np.float64)
+        gamma = self.risk_aversion
+        scaled = -gamma * data
+        log_mean = logsumexp(scaled, axis=0, keepdims=True) - np.log(data.shape[0])
+        ratio = np.exp(scaled - log_mean)
+        return xr.DataArray(-(ratio - 1.0) / gamma, dims=arr.dims, coords=arr.coords)

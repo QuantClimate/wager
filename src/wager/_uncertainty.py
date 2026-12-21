@@ -2,17 +2,14 @@
 
 from __future__ import annotations
 
-from functools import singledispatch
-
 import numpy as np
 import xarray as xr
 from arch.bootstrap import CircularBlockBootstrap, IIDBootstrap
 from arviz_stats.base import array_stats
-from scipy.special import logsumexp
 
 from wager._dims import stack_samples
 from wager.config import Constants as C
-from wager.criteria import CARA, Criterion, CVaR, ExpectedValue, MeanCVaR
+from wager.criteria import Criterion, DifferentiableCriterion
 
 
 def split_ess_and_mcse(values: np.ndarray) -> tuple[float, float]:
@@ -31,53 +28,6 @@ def split_ess_and_mcse(values: np.ndarray) -> tuple[float, float]:
     ess = float(array_stats.ess(arr, method="mean"))
     mc_se = float(array_stats.mcse(arr, method="mean"))
     return ess, mc_se
-
-
-@singledispatch
-def _influence(criterion: Criterion, data: np.ndarray) -> np.ndarray | None:
-    """Return per-sample influence values (n_samples, n_actions), or None."""
-    return None
-
-
-@_influence.register(ExpectedValue)
-def _influence_ev(criterion: ExpectedValue, data: np.ndarray) -> np.ndarray:
-    return data - np.mean(data, axis=0, keepdims=True)
-
-
-@_influence.register(CVaR)
-def _influence_cvar(criterion: CVaR, data: np.ndarray) -> np.ndarray:
-    n = data.shape[0]
-    sorted_data = np.sort(data, axis=0)
-    cutoff = criterion.alpha * n
-    full = int(np.floor(cutoff))
-    rem = cutoff - full
-    total = np.sum(sorted_data[:full], axis=0)
-    if rem > 0.0 and full < n:
-        total = total + rem * sorted_data[full]
-    cvar = total / cutoff
-    q_alpha = sorted_data[min(full, n - 1)]
-    return q_alpha + np.minimum(data - q_alpha, 0.0) / criterion.alpha - cvar
-
-
-@_influence.register(MeanCVaR)
-def _influence_mean_cvar(criterion: MeanCVaR, data: np.ndarray) -> np.ndarray:
-    psi_ev = _influence_ev(ExpectedValue(), data)
-    psi_cvar = _influence_cvar(CVaR(alpha=criterion.alpha), data)
-    assert psi_ev is not None
-    assert psi_cvar is not None
-    w = criterion.risk_weight
-    return (1.0 - w) * psi_ev + w * psi_cvar
-
-
-@_influence.register(CARA)
-def _influence_cara(criterion: CARA, data: np.ndarray) -> np.ndarray:
-    if criterion.risk_aversion == 0.0:
-        return data - np.mean(data, axis=0, keepdims=True)
-    gamma = criterion.risk_aversion
-    scaled = -gamma * data
-    log_mean = logsumexp(scaled, axis=0, keepdims=True) - np.log(data.shape[0])
-    ratio = np.exp(scaled - log_mean)
-    return -(ratio - 1.0) / gamma
 
 
 def _bootstrap_uncertainty(
@@ -137,16 +87,17 @@ def criterion_uncertainty(
     best_idx: int,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Return ``(mc_se, diff_se, ess)`` per action for ``criterion``."""
-    stacked = stack_samples(payoffs, sample_dims)
-    data = np.asarray(
-        stacked.transpose(C.SAMPLE_DIM, C.ACTION_DIM).values, dtype=np.float64
-    )
-    psi = _influence(criterion, data)
-    if psi is None:
+    if not isinstance(criterion, DifferentiableCriterion):
         return _bootstrap_uncertainty(criterion, payoffs, sample_dims, best_idx)
 
+    stacked = stack_samples(payoffs, sample_dims)
+    psi_da = criterion.influence(stacked)
+    psi = np.asarray(
+        psi_da.transpose(C.SAMPLE_DIM, C.ACTION_DIM).values, dtype=np.float64
+    )
+
     sample_shape = tuple(payoffs.sizes[d] for d in sample_dims)
-    n_actions = data.shape[1]
+    n_actions = psi.shape[1]
     psi_shaped = psi.reshape(*sample_shape, n_actions)
     best_psi = psi_shaped[..., best_idx]
 

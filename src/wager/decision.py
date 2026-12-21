@@ -3,23 +3,24 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from functools import singledispatch
-from typing import Any
+from typing import Any, Self
 
 import narwhals as nw
 import numpy as np
 import xarray as xr
+from narwhals.typing import IntoDataFrame
 from pydantic import BaseModel, ConfigDict, Field, validate_call
 
 from wager._dims import detect_sample_dims, require_finite, stack_samples
 from wager._uncertainty import criterion_uncertainty
-from wager.beliefs import Belief, as_belief
+from wager.beliefs import Belief
 from wager.config import Constants as C
 from wager.criteria import Criterion, CVaR, ExpectedValue, MeanCVaR
-from wager.types import OutcomeFn, Sense
+from wager.types import OutcomeFn, PrecomputedOutcomes, Sense
 from wager.voi import EVPIResult, evpi
 
 _RESULT_CONFIG = ConfigDict(frozen=True, extra="forbid", arbitrary_types_allowed=True)
+_BOUNDARY_CONFIG = ConfigDict(arbitrary_types_allowed=True)
 
 
 class DecisionResult(BaseModel):
@@ -75,37 +76,35 @@ class ComparisonResult(BaseModel):
 class Decision:
     """Discrete Bayesian decision problem backed by an ``xarray.DataArray``."""
 
-    @validate_call(config=ConfigDict(arbitrary_types_allowed=True))
+    @validate_call(config=_BOUNDARY_CONFIG)
     def __init__(
         self,
-        belief: Any,
+        belief: Belief,
         actions: Sequence[Any],
         *,
         payoff: OutcomeFn | None = None,
         loss: OutcomeFn | None = None,
-        group: str | None = None,
     ) -> None:
         if (payoff is None) == (loss is None):
             raise ValueError("Provide exactly one of `payoff` or `loss`.")
         resolved_actions = _validate_actions(actions)
-        resolved_belief = as_belief(belief, group=group)
 
         fn = payoff if payoff is not None else loss
         assert fn is not None
         sense: Sense = "maximise" if payoff is not None else "minimise"
         sign = 1.0 if sense == "maximise" else -1.0
 
-        sample_dims = resolved_belief.sample_dims
-        sample_shape = tuple(resolved_belief.dataset.sizes[d] for d in sample_dims)
+        sample_dims = belief.sample_dims
+        sample_shape = tuple(belief.dataset.sizes[d] for d in sample_dims)
         sample_coords = {
-            d: resolved_belief.dataset.coords[d]
+            d: belief.dataset.coords[d]
             for d in sample_dims
-            if d in resolved_belief.dataset.coords
+            if d in belief.dataset.coords
         }
 
         slices: list[np.ndarray] = []
         for action in resolved_actions:
-            raw = fn(action, resolved_belief.dataset)
+            raw = fn(action, belief.dataset)
             arr = _coerce_outcome(raw, sample_dims, sample_shape, action)
             require_finite(arr, f"Outcome for action {action!r}")
             slices.append(sign * arr)
@@ -115,7 +114,7 @@ class Decision:
             **sample_coords,
             C.ACTION_DIM: _action_coord(resolved_actions),
         }
-        self._belief: Belief | None = resolved_belief
+        self._belief: Belief | None = belief
         self._actions: tuple[Any, ...] = resolved_actions
         self._sense: Sense = sense
         self._sample_dims: tuple[str, ...] = sample_dims
@@ -124,44 +123,68 @@ class Decision:
         )
 
     @classmethod
+    @validate_call(config=_BOUNDARY_CONFIG)
     def from_payoffs(
         cls,
-        payoffs: Any,
+        payoffs: PrecomputedOutcomes,
         *,
-        belief: Any | None = None,
-    ) -> Decision:
+        belief: Belief | None = None,
+    ) -> Self:
         """Construct a Decision from precomputed payoffs (higher is better)."""
-        return cls._from_outcomes(payoffs, sense="maximise", belief=belief)
+        da, sample_dims, actions = _normalise_precomputed(payoffs)
+        return cls._from_array(
+            da, sample_dims, actions, sense="maximise", belief=belief
+        )
 
     @classmethod
+    @validate_call(config=_BOUNDARY_CONFIG)
     def from_losses(
         cls,
-        losses: Any,
+        losses: PrecomputedOutcomes,
         *,
-        belief: Any | None = None,
-    ) -> Decision:
+        belief: Belief | None = None,
+    ) -> Self:
         """Construct a Decision from precomputed losses (lower is better)."""
-        return cls._from_outcomes(losses, sense="minimise", belief=belief)
+        da, sample_dims, actions = _normalise_precomputed(losses)
+        return cls._from_array(
+            da, sample_dims, actions, sense="minimise", belief=belief
+        )
 
     @classmethod
-    def _from_outcomes(
+    def from_dataframe(
         cls,
-        outcomes: Any,
+        frame: IntoDataFrame,
+        *,
+        sense: Sense = "maximise",
+        belief: Belief | None = None,
+    ) -> Self:
+        """Construct a Decision from a Narwhals-supported DataFrame of outcomes."""
+        nw_frame = nw.from_native(frame, eager_only=True)
+        da, sample_dims, actions = _normalise_mapping(
+            {col: nw_frame[col].to_numpy() for col in nw_frame.columns}
+        )
+        return cls._from_array(da, sample_dims, actions, sense=sense, belief=belief)
+
+    @classmethod
+    @validate_call(config=_BOUNDARY_CONFIG)
+    def _from_array(
+        cls,
+        da: xr.DataArray,
+        sample_dims: tuple[str, ...],
+        actions: tuple[Any, ...],
         *,
         sense: Sense,
-        belief: Any | None,
-    ) -> Decision:
-        da, sample_dims, actions = _normalise_precomputed(outcomes)
+        belief: Belief | None,
+    ) -> Self:
         require_finite(np.asarray(da.values, dtype=np.float64), "outcomes")
-        resolved_belief = as_belief(belief) if belief is not None else None
-        if resolved_belief is not None and resolved_belief.n_samples != int(
+        if belief is not None and belief.n_samples != int(
             np.prod([da.sizes[d] for d in sample_dims])
         ):
             raise ValueError("Precomputed outcomes sample count does not match belief.")
 
         sign = 1.0 if sense == "maximise" else -1.0
         instance = cls.__new__(cls)
-        instance._belief = resolved_belief
+        instance._belief = belief
         instance._actions = actions
         instance._sense = sense
         instance._sample_dims = sample_dims
@@ -207,7 +230,7 @@ class Decision:
         sign = 1.0 if self._sense == "maximise" else -1.0
         return (sign * self._payoffs).copy()
 
-    @validate_call(config=ConfigDict(arbitrary_types_allowed=True))
+    @validate_call(config=_BOUNDARY_CONFIG)
     def solve(self, criterion: Criterion | None = None) -> DecisionResult:
         """Evaluate all actions under ``criterion`` (defaults to ExpectedValue)."""
         active: Criterion = ExpectedValue() if criterion is None else criterion
@@ -330,13 +353,28 @@ def _action_coord(actions: tuple[Any, ...]) -> np.ndarray:
     return arr
 
 
-@singledispatch
 def _coerce_outcome(
     raw: Any,
     sample_dims: tuple[str, ...],
     sample_shape: tuple[int, ...],
     action: Any,
 ) -> np.ndarray:
+    if isinstance(raw, xr.DataArray):
+        if raw.ndim == 0:
+            return np.full(sample_shape, float(raw.values), dtype=np.float64)
+        extra = [d for d in raw.dims if d not in sample_dims]
+        if extra:
+            raise ValueError(
+                f"Outcome for action {action!r} still has unreduced dim(s) {extra!r}; "
+                "reduce them with e.g. `.sum(...)` or `.sel(...)`."
+            )
+        if set(raw.dims) != set(sample_dims):
+            raise ValueError(
+                f"Outcome for action {action!r} has dims {raw.dims!r}, "
+                f"expected {sample_dims!r}."
+            )
+        return np.asarray(raw.transpose(*sample_dims).values, dtype=np.float64)
+
     arr = np.asarray(raw, dtype=np.float64)
     if arr.ndim == 0:
         return np.full(sample_shape, float(arr), dtype=np.float64)
@@ -348,38 +386,14 @@ def _coerce_outcome(
     return arr
 
 
-@_coerce_outcome.register(xr.DataArray)
-def _coerce_dataarray_outcome(
-    raw: xr.DataArray,
-    sample_dims: tuple[str, ...],
-    sample_shape: tuple[int, ...],
-    action: Any,
-) -> np.ndarray:
-    if raw.ndim == 0:
-        return np.full(sample_shape, float(raw.values), dtype=np.float64)
-    extra = [d for d in raw.dims if d not in sample_dims]
-    if extra:
-        raise ValueError(
-            f"Outcome for action {action!r} still has unreduced dim(s) {extra!r}; "
-            "reduce them with e.g. `.sum(...)` or `.sel(...)`."
-        )
-    if set(raw.dims) != set(sample_dims):
-        raise ValueError(
-            f"Outcome for action {action!r} has dims {raw.dims!r}, "
-            f"expected {sample_dims!r}."
-        )
-    return np.asarray(raw.transpose(*sample_dims).values, dtype=np.float64)
-
-
-@singledispatch
 def _normalise_precomputed(
-    outcomes: Any,
+    outcomes: PrecomputedOutcomes,
 ) -> tuple[xr.DataArray, tuple[str, ...], tuple[Any, ...]]:
-    frame = nw.from_native(outcomes, eager_only=True)
-    return _normalise_mapping({col: frame[col].to_numpy() for col in frame.columns})
+    if isinstance(outcomes, xr.DataArray):
+        return _normalise_dataarray(outcomes)
+    return _normalise_mapping(outcomes)
 
 
-@_normalise_precomputed.register(xr.DataArray)
 def _normalise_dataarray(
     outcomes: xr.DataArray,
 ) -> tuple[xr.DataArray, tuple[str, ...], tuple[Any, ...]]:
@@ -412,27 +426,16 @@ def _normalise_dataarray(
     )
 
 
-@_normalise_precomputed.register(xr.Dataset)
-def _normalise_dataset_outcomes(
-    outcomes: xr.Dataset,
-) -> tuple[xr.DataArray, tuple[str, ...], tuple[Any, ...]]:
-    return _normalise_mapping(dict(outcomes.data_vars))
-
-
-@_normalise_precomputed.register(Mapping)
 def _normalise_mapping(
     outcomes: Mapping[Any, Any],
 ) -> tuple[xr.DataArray, tuple[str, ...], tuple[Any, ...]]:
     actions = _validate_actions(list(outcomes.keys()))
-    return _normalise_mapping_values(outcomes[actions[0]], outcomes, actions)
-
-
-@singledispatch
-def _normalise_mapping_values(
-    _first: Any,
-    outcomes: Mapping[Any, Any],
-    actions: tuple[Any, ...],
-) -> tuple[xr.DataArray, tuple[str, ...], tuple[Any, ...]]:
+    if any(isinstance(outcomes[a], xr.DataArray) for a in actions):
+        raise TypeError(
+            "Pass an xarray.DataArray with an action dimension "
+            "(e.g. `xr.concat(..., dim='action')` or `ds.to_dataarray(dim='action')`), "
+            "not a Dataset or mapping of DataArrays."
+        )
     cols = [np.asarray(outcomes[a], dtype=np.float64) for a in actions]
     shape = cols[0].shape
     if len(shape) not in (1, 2) or any(c.shape != shape for c in cols):
@@ -447,23 +450,3 @@ def _normalise_mapping_values(
         coords={C.ACTION_DIM: _action_coord(actions)},
     )
     return da, sample_dims, actions
-
-
-@_normalise_mapping_values.register(xr.DataArray)
-def _normalise_mapping_dataarrays(
-    first: xr.DataArray,
-    outcomes: Mapping[Any, Any],
-    actions: tuple[Any, ...],
-) -> tuple[xr.DataArray, tuple[str, ...], tuple[Any, ...]]:
-    raw_dims = detect_sample_dims(tuple(first.dims))
-    sample_dims = (C.SAMPLE_DIM,) if raw_dims == (C.DRAW_DIM,) else raw_dims
-    arrays = []
-    for a in actions:
-        val = outcomes[a]
-        if raw_dims == (C.DRAW_DIM,):
-            val = val.rename({C.DRAW_DIM: C.SAMPLE_DIM})
-        arrays.append(val.transpose(*sample_dims))
-    da = xr.concat(arrays, dim=C.ACTION_DIM).assign_coords(
-        {C.ACTION_DIM: _action_coord(actions)}
-    )
-    return da.transpose(*sample_dims, C.ACTION_DIM), sample_dims, actions

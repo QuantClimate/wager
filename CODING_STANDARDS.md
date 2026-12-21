@@ -6,7 +6,7 @@ Judgement-call standards for reviewing changes in `wager`. Mechanical rules (lin
 
 - Model user-facing configs, criteria, and results as frozen, keyword-only Pydantic `BaseModel`s (`ConfigDict(frozen=True, extra="forbid")`, `Field(..., allow_inf_nan=False)` for numeric bounds).
 - Decorate public entrypoints with Pydantic `@validate_call` so invalid arguments fail at call time rather than downstream.
-- Default to keyword-only parameters (`*`) on public classes and functions unless a single primary positional input is unmistakable (e.g., `as_belief(obj)`, `from_callable(fn)`).
+- Default to keyword-only parameters (`*`) on public classes and functions unless a single primary positional input is unmistakable (e.g., `Belief.from_dataset(ds)`, `from_callable(fn)`).
 - Catch invalid states upfront through types and boundary validation rather than guarding or testing every downstream end state.
 
 ## Design away runtime type-branching

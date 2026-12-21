@@ -1,18 +1,28 @@
-"""xarray-backed Belief container and library-agnostic ingestion adapters."""
+"""xarray-backed Belief container and typed ingestion constructors."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from functools import singledispatch
-from typing import Any
+from typing import Any, Protocol, Self, runtime_checkable
 
 import narwhals as nw
 import numpy as np
 import xarray as xr
+from narwhals.typing import IntoDataFrame
+from pydantic import ConfigDict, validate_call
 
 from wager._dims import normalise_dataset, stack_samples
 from wager.config import Constants as C
+
+_BOUNDARY_CONFIG = ConfigDict(arbitrary_types_allowed=True)
+
+
+@runtime_checkable
+class InferenceDataLike(Protocol):
+    """Structural protocol for ArviZ 0.x ``InferenceData`` (no ``arviz`` import)."""
+
+    def groups(self) -> Sequence[str]: ...
 
 
 @dataclass(frozen=True)
@@ -21,6 +31,9 @@ class Belief:
 
     Preserves ``('chain', 'draw')`` dims on MCMC inputs and uses ``('sample',)``
     on flat arrays or tables, keeping all trailing domain coordinates intact.
+    Construct via the explicit classmethods (:meth:`from_dataset`,
+    :meth:`from_dataarray`, :meth:`from_datatree`, :meth:`from_inferencedata`,
+    :meth:`from_mapping`, :meth:`from_dataframe`).
     """
 
     dataset: xr.Dataset
@@ -44,6 +57,100 @@ class Belief:
                 f"found dims {tuple(self.dataset.dims)!r}."
             )
 
+    @classmethod
+    @validate_call(config=_BOUNDARY_CONFIG)
+    def from_dataset(
+        cls,
+        ds: xr.Dataset,
+        *,
+        vars: Sequence[str] | None = None,
+    ) -> Self:
+        """Construct a :class:`Belief` from an ``xarray.Dataset``."""
+        normalised, sample_dims = normalise_dataset(ds, vars=vars)
+        return cls(dataset=normalised, sample_dims=sample_dims)
+
+    @classmethod
+    @validate_call(config=_BOUNDARY_CONFIG)
+    def from_dataarray(
+        cls,
+        da: xr.DataArray,
+        *,
+        name: str | None = None,
+    ) -> Self:
+        """Construct a single-variable :class:`Belief` from an ``xarray.DataArray``."""
+        var_name = (
+            name
+            if name is not None
+            else (str(da.name) if da.name is not None else C.DEFAULT_DATAARRAY_VAR)
+        )
+        return cls.from_dataset(da.to_dataset(name=var_name))
+
+    @classmethod
+    @validate_call(config=_BOUNDARY_CONFIG)
+    def from_datatree(
+        cls,
+        tree: xr.DataTree,
+        *,
+        group: str | None = None,
+        vars: Sequence[str] | None = None,
+    ) -> Self:
+        """Construct a :class:`Belief` from an ``xarray.DataTree`` (ArviZ 1.x)."""
+        if group is None and tree.has_data:
+            return cls.from_dataset(tree.to_dataset(), vars=vars)
+        target = _resolve_group_name(
+            sorted(tree.children), group=group, kind="DataTree"
+        )
+        return cls.from_dataset(tree[target].to_dataset(), vars=vars)
+
+    @classmethod
+    @validate_call(config=_BOUNDARY_CONFIG)
+    def from_inferencedata(
+        cls,
+        idata: InferenceDataLike,
+        *,
+        group: str | None = None,
+        vars: Sequence[str] | None = None,
+    ) -> Self:
+        """Construct a :class:`Belief` from a duck-typed ArviZ 0.x ``InferenceData``."""
+        groups = sorted(str(g) for g in idata.groups())
+        target = _resolve_group_name(groups, group=group, kind="InferenceData")
+        ds = getattr(idata, target)
+        if not isinstance(ds, xr.Dataset):
+            raise TypeError(
+                f"Expected xarray.Dataset for group {target!r}, "
+                f"got {type(ds).__name__!r}."
+            )
+        return cls.from_dataset(ds, vars=vars)
+
+    @classmethod
+    @validate_call(config=_BOUNDARY_CONFIG)
+    def from_mapping(
+        cls,
+        mapping: Mapping[Any, Any],
+        *,
+        vars: Sequence[str] | None = None,
+    ) -> Self:
+        """Construct a :class:`Belief` from a mapping of variable names to arrays."""
+        return cls.from_dataset(_mapping_to_dataset(mapping), vars=vars)
+
+    @classmethod
+    def from_dataframe(
+        cls,
+        frame: IntoDataFrame,
+        *,
+        vars: Sequence[str] | None = None,
+    ) -> Self:
+        """Construct a :class:`Belief` from any Narwhals-supported DataFrame."""
+        nw_frame = nw.from_native(frame, eager_only=True)
+        return cls.from_mapping(
+            {col: nw_frame[col].to_numpy() for col in nw_frame.columns},
+            vars=vars,
+        )
+
+    def select(self, vars: Sequence[str]) -> Belief:
+        """Return a new :class:`Belief` restricted to the requested variables."""
+        return Belief.from_dataset(self.dataset, vars=vars)
+
     @property
     def n_samples(self) -> int:
         return int(np.prod([self.dataset.sizes[d] for d in self.sample_dims]))
@@ -66,125 +173,29 @@ class Belief:
         return self.dataset[name]
 
 
-def as_belief(
-    obj: Any,
+def _resolve_group_name(
+    groups: Sequence[str],
     *,
-    group: str | None = None,
-    vars: Sequence[str] | None = None,
-) -> Belief:
-    """Coerce a supported posterior container into a :class:`Belief`.
-
-    Supports ``Belief``, ``xarray.DataTree`` (ArviZ 1.x), duck-typed ArviZ 0.x
-    ``InferenceData``, ``xarray.Dataset``, ``xarray.DataArray``, mappings of
-    arrays, and any DataFrame supported by Narwhals (Polars, Pandas, PyArrow).
-    """
-    if isinstance(obj, Belief):
-        if group is not None:
-            raise ValueError("`group` is not supported when passing a Belief.")
-        if vars is None:
-            return obj
-        ds, dims = normalise_dataset(obj.dataset, vars=vars)
-        return Belief(dataset=ds, sample_dims=dims)
-
-    ds = _extract_dataset(obj, group=group)
-    normalised, sample_dims = normalise_dataset(ds, vars=vars)
-    return Belief(dataset=normalised, sample_dims=sample_dims)
-
-
-@singledispatch
-def _extract_dataset(obj: Any, *, group: str | None) -> xr.Dataset:
-    """Dispatch upstream containers to an ``xarray.Dataset``."""
-    # Narwhals-backed DataFrame (Polars, Pandas, PyArrow, DuckDB, ...)
-    frame = nw.from_native(obj, eager_only=True, pass_through=True)
-    if isinstance(frame, nw.DataFrame):
-        if group is not None:
-            raise ValueError("`group` is not supported for a DataFrame.")
-        return _from_mapping({col: frame[col].to_numpy() for col in frame.columns})
-
-    # Duck-typed ArviZ 0.x InferenceData (zero `arviz` import)
-    if callable(getattr(obj, "groups", None)):
-        return _from_inferencedata(obj, group=group)
-
-    raise TypeError(
-        f"Unsupported belief type {type(obj).__name__!r}. Pass a Belief, "
-        "xarray Dataset/DataTree, ArviZ InferenceData, dict, or DataFrame."
-    )
-
-
-@_extract_dataset.register(xr.DataTree)
-def _from_datatree(tree: xr.DataTree, *, group: str | None) -> xr.Dataset:
-    if group is not None:
-        if group not in tree.children:
-            raise KeyError(
-                f"DataTree has no group {group!r}. "
-                f"Available groups: {sorted(tree.children)}."
-            )
-        return tree[group].to_dataset()
-
-    if tree.has_data:
-        return tree.to_dataset()
-
-    children = sorted(tree.children)
-    if C.DEFAULT_GROUP in tree.children:
-        return tree[C.DEFAULT_GROUP].to_dataset()
-    if len(children) == 1:
-        return tree[children[0]].to_dataset()
-    raise ValueError(
-        f"Ambiguous DataTree without a {C.DEFAULT_GROUP!r} group; pass `group=...`. "
-        f"Available groups: {children}."
-    )
-
-
-@_extract_dataset.register(xr.Dataset)
-def _from_dataset(ds: xr.Dataset, *, group: str | None) -> xr.Dataset:
-    if group is not None:
-        raise ValueError("`group` is not supported for an xarray.Dataset.")
-    return ds
-
-
-@_extract_dataset.register(xr.DataArray)
-def _from_dataarray(da: xr.DataArray, *, group: str | None) -> xr.Dataset:
-    if group is not None:
-        raise ValueError("`group` is not supported for an xarray.DataArray.")
-    name = str(da.name) if da.name is not None else C.DEFAULT_DATAARRAY_VAR
-    return da.to_dataset(name=name)
-
-
-@_extract_dataset.register(Mapping)
-def _from_mapping_dispatch(
-    mapping: Mapping[Any, Any], *, group: str | None
-) -> xr.Dataset:
-    if group is not None:
-        raise ValueError("`group` is not supported for a mapping of arrays.")
-    return _from_mapping(mapping)
-
-
-def _from_inferencedata(idata: Any, *, group: str | None) -> xr.Dataset:
-    groups = sorted(str(g) for g in idata.groups())
+    group: str | None,
+    kind: str,
+) -> str:
     if group is not None:
         if group not in groups:
             raise KeyError(
-                f"InferenceData has no group {group!r}. Available groups: {groups}."
+                f"{kind} has no group {group!r}. Available groups: {groups}."
             )
-        target = group
-    elif C.DEFAULT_GROUP in groups:
-        target = C.DEFAULT_GROUP
-    elif len(groups) == 1:
-        target = groups[0]
-    else:
-        raise ValueError(
-            f"Ambiguous InferenceData without a {C.DEFAULT_GROUP!r} group; "
-            f"pass `group=...`. Available groups: {groups}."
-        )
-    ds = getattr(idata, target)
-    if not isinstance(ds, xr.Dataset):
-        raise TypeError(
-            f"Expected xarray.Dataset for group {target!r}, got {type(ds).__name__!r}."
-        )
-    return ds
+        return group
+    if C.DEFAULT_GROUP in groups:
+        return C.DEFAULT_GROUP
+    if len(groups) == 1:
+        return groups[0]
+    raise ValueError(
+        f"Ambiguous {kind} without a {C.DEFAULT_GROUP!r} group; pass `group=...`. "
+        f"Available groups: {groups}."
+    )
 
 
-def _from_mapping(mapping: Mapping[Any, Any]) -> xr.Dataset:
+def _mapping_to_dataset(mapping: Mapping[Any, Any]) -> xr.Dataset:
     if not mapping:
         raise ValueError("Belief requires at least one variable.")
     data_vars: dict[str, tuple[tuple[str, ...], np.ndarray]] = {}

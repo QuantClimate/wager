@@ -7,8 +7,8 @@
    :toctree: generated
 
    Belief
-   as_belief
    Criterion
+   DifferentiableCriterion
    ExpectedValue
    CVaR
    MeanCVaR

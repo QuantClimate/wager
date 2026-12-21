@@ -34,11 +34,11 @@ def net_profit(order_qty, draws):
     return 14.0 * sold - 6.0 * order_qty
 
 
+belief = wager.Belief.from_datatree(idata, group="posterior_predictive")
 problem = wager.Decision(
-    idata,
+    belief,
     actions=[80, 100, 120, 140],
     payoff=net_profit,
-    group="posterior_predictive",
 )
 
 print(problem.compare())  # ExpectedValue, MeanCVaR(0.05), CVaR(0.05)
