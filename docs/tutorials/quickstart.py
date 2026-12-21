@@ -62,11 +62,10 @@ inventory = wager.Decision(
 # the winning action, expected regret, `prob_best`, and split-chain `ess`.
 
 # %%
-ev = inventory.solve(wager.ExpectedValue())
-print(ev)
+inventory.solve(wager.ExpectedValue())
 
 # %%
-comparison = inventory.compare(
+inventory.compare(
     [
         wager.ExpectedValue(),
         wager.MeanCVaR(alpha=0.05, risk_weight=0.5),
@@ -74,7 +73,6 @@ comparison = inventory.compare(
         wager.CARA.from_risk_tolerance(tolerance=500.0),
     ]
 )
-print(comparison)
 
 # %% [markdown]
 # ### Value of Perfect Information (EVPI)
@@ -83,7 +81,7 @@ print(comparison)
 # knowledge of demand could ever be worth:
 
 # %%
-print(inventory.evpi())
+inventory.evpi()
 
 # %% [markdown]
 # ## 2. Native positive-loss framing: multi-horizon fuel hedging
@@ -120,8 +118,10 @@ hedging = wager.Decision(
     loss=hedging_cost,
 )
 
-print(hedging.solve(wager.CVaR(alpha=0.05)))
-print(hedging.evpi())
+hedging.solve(wager.CVaR(alpha=0.05))
+
+# %%
+hedging.evpi()
 
 # %% [markdown]
 # ## 3. Custom criteria with `from_callable`
@@ -135,4 +135,4 @@ median_criterion = wager.from_callable(
     lambda p: p.median(dim="sample"),
     name="median",
 )
-print(hedging.solve(median_criterion))
+hedging.solve(median_criterion)

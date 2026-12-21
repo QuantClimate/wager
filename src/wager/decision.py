@@ -10,8 +10,16 @@ import numpy as np
 import xarray as xr
 from narwhals.typing import IntoDataFrame
 from pydantic import BaseModel, ConfigDict, Field, validate_call
+from rich.console import Console, ConsoleOptions, RenderResult
 
 from wager._dims import detect_sample_dims, require_finite, stack_samples
+from wager._display import (
+    build_comparison_renderable,
+    build_decision_renderable,
+    format_comparison_html,
+    format_decision_html,
+    render_plain,
+)
 from wager._uncertainty import criterion_uncertainty
 from wager.beliefs import Belief
 from wager.config import Constants as C
@@ -34,19 +42,16 @@ class DecisionResult(BaseModel):
     sense: Sense
     table: xr.Dataset
 
+    def __rich_console__(
+        self, console: Console, options: ConsoleOptions
+    ) -> RenderResult:
+        yield build_decision_renderable(self)
+
     def __str__(self) -> str:
-        header = (
-            f"DecisionResult(criterion={self.criterion!r}, sense={self.sense!r}, "
-            f"best_action={self.best_action!r}, best_score={self.best_score:.4g})"
-        )
-        cols = list(self.table.data_vars)
-        actions = list(self.table.coords[C.ACTION_DIM].values)
-        lines = [header, f"  {C.ACTION_DIM}  " + "  ".join(f"{c:>14s}" for c in cols)]
-        for idx, action in enumerate(actions):
-            mark = "*" if action == self.best_action else " "
-            vals = "  ".join(f"{float(self.table[c].values[idx]):14.4g}" for c in cols)
-            lines.append(f"{mark} {action!s:<6s}  {vals}")
-        return "\n".join(lines)
+        return render_plain(build_decision_renderable(self))
+
+    def _repr_html_(self) -> str:
+        return format_decision_html(self)
 
 
 class ComparisonResult(BaseModel):
@@ -62,15 +67,16 @@ class ComparisonResult(BaseModel):
     def unanimous(self) -> bool:
         return len(set(self.winners.values())) <= 1
 
+    def __rich_console__(
+        self, console: Console, options: ConsoleOptions
+    ) -> RenderResult:
+        yield build_comparison_renderable(self)
+
     def __str__(self) -> str:
-        status = "unanimous" if self.unanimous else "diverges"
-        lines = [f"ComparisonResult(sense={self.sense!r}, {status})"]
-        for crit, winner in self.winners.items():
-            score = float(
-                self.table["score"].sel({C.CRITERION_DIM: crit, C.ACTION_DIM: winner})
-            )
-            lines.append(f"  {crit}: best={winner!r} (score={score:.4g})")
-        return "\n".join(lines)
+        return render_plain(build_comparison_renderable(self))
+
+    def _repr_html_(self) -> str:
+        return format_comparison_html(self)
 
 
 class Decision:

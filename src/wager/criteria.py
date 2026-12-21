@@ -115,7 +115,7 @@ class ExpectedValue(BaseModel):
 
     @property
     def name(self) -> str:
-        return "expected_value"
+        return C.EXPECTED_VALUE_NAME
 
     def score(self, payoffs: xr.DataArray) -> xr.DataArray:
         arr = _validate_payoffs(payoffs)
