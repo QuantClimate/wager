@@ -38,6 +38,14 @@ class _Constants:
     DEFAULT_N_BOOT: int = 200
     DEFAULT_BOOT_SEED: int = 0
 
+    # --- Value of Information & smoothers (`smoothers.py`, `voi.py`) ---
+    DEFAULT_SPLINE_BASIS: int = 10
+    DEFAULT_SPLINE_DEGREE: int = 3
+    DEFAULT_GCV_GRID_SIZE: int = 25
+    MAX_INTERACTION_DIM: int = 6
+    SPLINE_RIDGE_EPS: float = 1e-10
+    DEFAULT_CV_FOLDS: int = 5
+
     # --- Display & diagnostics (`_display.py`) ---
     MIN_ESS_WARNING: float = 400.0
     MARGIN_Z_WARNING: float = 2.0

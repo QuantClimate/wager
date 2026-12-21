@@ -10,6 +10,10 @@ Write documentation in complete sentences and coherent paragraphs rather than bu
 
 Do not bold key terms, lead-in phrases, or concepts in body prose to manufacture visual hierarchy. Rely on clean section headings, clear topic sentences, and direct phrasing to guide the reader. Use inline code formatting only for literal identifiers, syntax, and commands, and italics sparingly for genuine emphasis or technical terms being introduced for the first time.
 
+## Use parentheses sparingly
+
+Use parentheses in prose sparingly and only when genuinely necessary. Material that matters belongs in the main sentence or its own sentence, and material that does not belong there should be cut rather than tucked into an aside. Reserve parentheses for literal code signatures, mathematical notation, and author-year citations where syntax requires them.
+
 ## Precision and exact quantities
 
 State concrete measurements rather than vague qualifiers. Avoid phrases such as "much faster", "significantly lower", or "substantially better"; state the measured figure directly, such as "1.7x faster" or "reduces Monte Carlo standard error by 38%". Where a quantity is produced by code in a tutorial, compute it in the notebook and interpolate the result rather than transcribing an approximate value by hand.

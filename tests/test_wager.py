@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 import xarray as xr
 from pydantic import ValidationError
+from scipy.stats import norm
 
 import wager
 from wager import (
@@ -16,6 +17,8 @@ from wager import (
     CVaR,
     Decision,
     EVPIResult,
+    EVPPIResult,
+    EVSIResult,
     ExpectedValue,
     MeanCVaR,
     ThresholdProbability,
@@ -436,3 +439,247 @@ def test_constrained_solve_and_compare_payoffs_and_losses() -> None:
         loss_problem.solve(constraints=["invalid"])  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValidationError):
         loss_problem.compare(constraints=["invalid"])  # ty: ignore[invalid-argument-type]
+
+
+def test_evppi_single_multi_param_multidim_and_loss_framing() -> None:
+    rng = np.random.default_rng(77)
+    n_samples = 4000
+    mu1, sd1 = 0.3, 2.0
+    sd2 = 1.5
+    belief = Belief.from_mapping(
+        {
+            "theta_1": rng.normal(mu1, sd1, size=n_samples),
+            "theta_2": rng.normal(0.0, sd2, size=n_samples),
+            "noise": rng.normal(0.0, 1.0, size=n_samples),
+        }
+    )
+    dec = Decision(
+        belief,
+        actions=["status_quo", "act"],
+        payoff=lambda a, d: 0.0 if a == "status_quo" else d["theta_1"] + d["theta_2"],
+    )
+
+    # Single-parameter EVPPI matches exact closed-form Normal-Normal oracle
+    r1 = dec.evppi("theta_1")
+    z = mu1 / sd1
+    exact_theta1 = mu1 * float(norm.cdf(z)) + sd1 * float(norm.pdf(z)) - max(mu1, 0.0)
+    assert r1.params == ("theta_1",)
+    assert r1.n_features == 1
+    assert r1.sense == "maximise"
+    assert abs(r1.value - exact_theta1) < max(3.0 * r1.mc_se, 0.05)
+    assert np.isclose(r1.partial_info_score - r1.current_score, r1.value)
+
+    # Full parameter subset approaches exact EVPI
+    r_all = dec.evppi(["theta_1", "theta_2"])
+    evpi_res = dec.evpi()
+    assert r_all.params == ("theta_1", "theta_2")
+    assert r_all.n_features == 2
+    assert abs(r_all.value - evpi_res.value) < max(3.0 * r_all.mc_se, 0.05)
+
+    # Pure-noise parameter yields unbiased near-zero EVPPI
+    r_noise = dec.evppi("noise")
+    assert abs(r_noise.value) < 3.0 * max(r_noise.mc_se, 1e-3)
+
+    # Trailing domain coords flattened cleanly on MCMC belief (chain-split folds)
+    demand = xr.DataArray(
+        rng.normal(0.0, 2.0, size=(4, 250, 2)),
+        dims=("chain", "draw", "store"),
+        coords={"store": ["north", "south"]},
+    )
+    mcmc_belief = Belief.from_dataset(xr.Dataset({"demand": demand}))
+    mcmc_dec = Decision(
+        mcmc_belief,
+        actions=["hold", "expand"],
+        loss=lambda a, d: 10.0 if a == "hold" else 10.0 - d["demand"].sum(dim="store"),
+    )
+    r_mcmc = mcmc_dec.evppi("demand")
+    assert r_mcmc.sense == "minimise"
+    assert r_mcmc.n_features == 2
+    assert r_mcmc.n_folds == 4
+    assert r_mcmc.partial_info_score < r_mcmc.current_score
+    assert np.isclose(r_mcmc.current_score - r_mcmc.partial_info_score, r_mcmc.value)
+    assert abs(r_mcmc.value - mcmc_dec.evpi().value) < max(3.0 * r_mcmc.mc_se, 0.08)
+
+    # Precomputed Decision.from_losses(..., belief=belief) also supports evppi()
+    pre = Decision.from_losses(mcmc_dec.outcomes, belief=mcmc_belief)
+    assert np.isclose(pre.evppi("demand").value, r_mcmc.value, atol=1e-12)
+
+
+def test_evppi_validation_errors() -> None:
+    no_belief = Decision.from_payoffs({"a": [1.0, 2.0, 3.0, 4.0], "b": [2.0] * 4})
+    with pytest.raises(ValueError, match="requires a Belief"):
+        no_belief.evppi("x")
+
+    belief = Belief.from_mapping(
+        {"x": [1.0, 2.0, 3.0, 4.0], "bad": [1.0, np.nan, 3.0, 4.0]}
+    )
+    dec = Decision(
+        belief, actions=["a", "b"], payoff=lambda a, d: d["x"] if a == "a" else 0.0
+    )
+
+    with pytest.raises(ValueError, match="at least one parameter"):
+        dec.evppi([])
+    with pytest.raises(ValueError, match="Duplicate"):
+        dec.evppi(["x", "x"])
+    with pytest.raises(KeyError, match="not found"):
+        dec.evppi("missing")
+    with pytest.raises(ValueError, match="non-finite"):
+        dec.evppi("bad")
+    with pytest.raises(ValidationError):
+        dec.evppi("x", smoother="not_a_smoother")  # ty: ignore[invalid-argument-type]
+
+    r2 = xr.DataArray([0.5], dims=("action",), coords={"action": ["a"]})
+    with pytest.raises(ValidationError, match="ess"):
+        EVPPIResult(
+            params=("x",),
+            sense="maximise",
+            smoother="penalised_spline(k=10)",
+            value=1.0,
+            mc_se=0.1,
+            ess=-5.0,
+            current_score=2.0,
+            partial_info_score=3.0,
+            r_squared=r2,
+            n_folds=5,
+            n_features=1,
+        )
+
+
+def test_evsi_closed_form_oracle_enbs_and_input_paths() -> None:
+    rng = np.random.default_rng(88)
+    n_samples = 4000
+    mu1, sd1 = 0.2, 2.0
+    sd2 = 1.5
+    sigma_obs = 4.0
+
+    belief = Belief.from_mapping(
+        {
+            "theta_1": rng.normal(mu1, sd1, size=n_samples),
+            "theta_2": rng.normal(0.0, sd2, size=n_samples),
+        }
+    )
+    dec = Decision(
+        belief,
+        actions=["status_quo", "act"],
+        payoff=lambda a, d: 0.0 if a == "status_quo" else d["theta_1"] + d["theta_2"],
+    )
+
+    def _exact_evsi(n_obs: int) -> float:
+        post_mean_sd = sd1**2 / np.sqrt(sd1**2 + sigma_obs**2 / n_obs)
+        z = mu1 / post_mean_sd
+        return (
+            mu1 * float(norm.cdf(z)) + post_mean_sd * float(norm.pdf(z)) - max(mu1, 0.0)
+        )
+
+    def _sim(n_obs: int):
+        def _fn(ds: xr.Dataset, gen: np.random.Generator) -> np.ndarray:
+            theta = ds["theta_1"].values
+            return gen.normal(theta, sigma_obs / np.sqrt(n_obs))
+
+        return _fn
+
+    # EVSI increases monotonically with sample size and matches Normal-Normal oracle
+    r_small = dec.evsi(simulate=_sim(4), seed=1, cost=0.10)
+    r_large = dec.evsi(simulate=_sim(64), seed=1, cost=1.00)
+    assert abs(r_small.value - _exact_evsi(4)) < max(3.0 * r_small.mc_se, 0.05)
+    assert abs(r_large.value - _exact_evsi(64)) < max(3.0 * r_large.mc_se, 0.05)
+    assert r_large.value > r_small.value
+    assert r_small.cost == 0.10
+    assert r_small.net_benefit is not None
+    assert np.isclose(r_small.net_benefit, r_small.value - 0.10)
+    assert r_small.net_benefit > 0.0
+    assert r_large.net_benefit is not None
+    assert r_large.net_benefit < 0.0
+
+    # Deterministic seed reproducibility
+    assert np.isclose(
+        dec.evsi(simulate=_sim(4), seed=1).value,
+        r_small.value,
+        atol=1e-12,
+    )
+
+    # Pure-noise study produces unbiased near-zero EVSI
+    r_noise = dec.evsi(
+        simulate=lambda ds, gen: gen.normal(0.0, 1.0, size=ds["theta_1"].shape),
+        seed=2,
+    )
+    assert abs(r_noise.value) < 3.0 * max(r_noise.mc_se, 1e-3)
+    assert r_noise.cost is None
+    assert r_noise.net_benefit is None
+
+    # Pre-simulated Dataset & DataArray on MCMC loss-framed Decision (no Belief needed)
+    t_mcmc = rng.normal(0.0, 2.0, size=(4, 250))
+    y_bar = rng.normal(t_mcmc, 1.0)
+    y_bar_2 = rng.normal(t_mcmc, 1.0)
+    loss_dec = Decision.from_losses(
+        {"keep": np.full_like(t_mcmc, 10.0), "switch": 10.0 - t_mcmc}
+    )
+    ds_study = xr.Dataset(
+        {
+            "s1": (("chain", "draw"), y_bar),
+            "s2": (("chain", "draw"), y_bar_2),
+        }
+    )
+    r_ds = loss_dec.evsi(data=ds_study, cost=0.05)
+    assert r_ds.sense == "minimise"
+    assert r_ds.n_features == 2
+    assert r_ds.n_folds == 4
+    assert r_ds.value > 0.4
+    assert r_ds.sample_info_score < r_ds.current_score
+    assert np.isclose(r_ds.current_score - r_ds.sample_info_score, r_ds.value)
+    assert r_ds.net_benefit is not None
+    assert np.isclose(r_ds.net_benefit, r_ds.value - 0.05)
+
+    # DataArray and flat ndarray on MCMC Decision both work
+    r_da = loss_dec.evsi(data=ds_study["s1"])
+    r_arr = loss_dec.evsi(data=y_bar.ravel())
+    assert np.isclose(r_da.value, r_arr.value, atol=1e-12)
+
+
+def test_evsi_validation_errors() -> None:
+    belief = Belief.from_mapping({"x": [1.0, 2.0, 3.0, 4.0]})
+    dec = Decision(
+        belief, actions=["a", "b"], payoff=lambda a, d: d["x"] if a == "a" else 0.0
+    )
+    no_belief = Decision.from_payoffs({"a": [1.0, 2.0, 3.0, 4.0], "b": [0.0] * 4})
+
+    with pytest.raises(ValueError, match="exactly one of `data` or `simulate`"):
+        dec.evsi()
+    with pytest.raises(ValueError, match="exactly one of `data` or `simulate`"):
+        dec.evsi(
+            data=np.array([1.0, 2.0, 3.0, 4.0]),
+            simulate=lambda ds, _rng: ds["x"],
+        )
+    with pytest.raises(ValueError, match="`seed` is only supported"):
+        dec.evsi(data=np.array([1.0, 2.0, 3.0, 4.0]), seed=0)
+    with pytest.raises(ValueError, match="cost must be finite and >= 0"):
+        dec.evsi(data=np.array([1.0, 2.0, 3.0, 4.0]), cost=-1.0)
+    with pytest.raises(ValueError, match="requires a Belief"):
+        no_belief.evsi(simulate=lambda ds, _rng: ds["x"])
+    with pytest.raises(ValueError, match="at least one variable"):
+        dec.evsi(data=xr.Dataset())
+    with pytest.raises(ValueError, match="missing"):
+        dec.evsi(data=xr.DataArray([1.0, 2.0, 3.0, 4.0], dims=("other",)))
+    with pytest.raises(ValueError, match="sample shape"):
+        dec.evsi(data=xr.DataArray([1.0, 2.0], dims=("sample",)))
+    with pytest.raises(ValueError, match="leading shape"):
+        dec.evsi(data=np.ones((2, 2)))
+    with pytest.raises(ValueError, match="at least one feature"):
+        dec.evsi(data=np.empty((4, 0)))
+    with pytest.raises(ValueError, match="at least one feature"):
+        dec.evsi(data=xr.DataArray(np.empty((4, 0)), dims=("sample", "feat")))
+
+    r2 = xr.DataArray([0.5], dims=("action",), coords={"action": ["a"]})
+    with pytest.raises(ValidationError, match="ess"):
+        EVSIResult(
+            sense="maximise",
+            smoother="penalised_spline(k=10)",
+            value=1.0,
+            mc_se=0.1,
+            ess=0.0,
+            current_score=2.0,
+            sample_info_score=3.0,
+            r_squared=r2,
+            n_folds=5,
+            n_features=1,
+        )
