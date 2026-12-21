@@ -16,7 +16,13 @@ pip install wager
 - **`Criterion`, `DifferentiableCriterion`, & `from_callable`**: risk-aware scoring seam (`ExpectedValue`, `CVaR`, `MeanCVaR`, `CARA`).
 - **`Decision`**: immutable discrete decision problem with native payoff/loss framing, `solve()`, `compare()`, and `evpi()`.
 
+## Learn more
+
+- [Risk-Aware Decisions with wager](tutorials/quickstart.py) — end-to-end payoff, positive-loss, EVPI, and custom criteria walkthrough
+- [API Reference](reference/index.md) — complete public API documentation
+
 ```{toctree}
+:hidden:
 :maxdepth: 1
 :caption: Tutorials
 
@@ -24,6 +30,7 @@ tutorials/quickstart
 ```
 
 ```{toctree}
+:hidden:
 :maxdepth: 1
 :caption: Reference
 

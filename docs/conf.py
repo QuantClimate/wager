@@ -4,19 +4,28 @@ from __future__ import annotations
 
 import os
 
+# -- Project information -----------------------------------------------------
 project = "wager"
 author = "Thomas Pinder"
 copyright = "2026, Thomas Pinder"
 
+# -- General configuration ---------------------------------------------------
 extensions = [
-    "myst_nb",
+    "myst_nb",  # MyST markdown + executable notebooks (enables myst_parser)
     "sphinx.ext.autodoc",
     "sphinx.ext.autosummary",
-    "sphinx.ext.napoleon",
+    "sphinx.ext.napoleon",  # Google-style docstrings
     "sphinx.ext.viewcode",
     "sphinx_copybutton",
+    "sphinx_design",
+    "sphinx_codeautolink",  # link API names in example code to the reference
+    "sphinx_sitemap",  # emit sitemap.xml
+    "sphinxext.opengraph",  # og: link-preview metadata
 ]
 
+templates_path = ["_templates"]
+
+# Tutorials are jupytext py:percent notebooks; MyST-NB reads them via jupytext.
 source_suffix = {
     ".md": "myst-nb",
     ".ipynb": "myst-nb",
@@ -24,6 +33,8 @@ source_suffix = {
     ".rst": "restructuredtext",
 }
 nb_custom_formats = {".py": ["jupytext.reads", {"fmt": "py:percent"}]}
+
+default_role = "literal"
 
 exclude_patterns = [
     "_build",
@@ -36,7 +47,17 @@ exclude_patterns = [
     "tutorials/_*.py",
 ]
 
-myst_enable_extensions = ["dollarmath", "amsmath", "colon_fence"]
+# -- MyST / MyST-NB ----------------------------------------------------------
+myst_enable_extensions = [
+    "dollarmath",
+    "amsmath",
+    "colon_fence",
+    "deflist",
+    "tasklist",
+    "html_image",
+    "attrs_inline",
+]
+myst_dmath_double_inline = True
 myst_heading_anchors = 3
 
 nb_execution_mode = "cache"
@@ -45,21 +66,65 @@ nb_execution_cache_path = os.path.join(
 )
 nb_execution_timeout = 300
 nb_execution_raise_on_error = os.environ.get("WAGER_DOCS_RESILIENT") != "1"
+nb_execution_show_tb = True
 nb_merge_streams = True
 
+# -- Autodoc / autosummary ---------------------------------------------------
 autosummary_generate = True
-autodoc_default_options = {"members": True, "show-inheritance": True}
+autodoc_default_options = {
+    "members": True,
+    "show-inheritance": True,
+}
 autodoc_typehints = "description"
+autodoc_preserve_defaults = True
+napoleon_google_docstring = True
+napoleon_numpy_docstring = False
 
+# -- Numbered figures, tables and equations ----------------------------------
+numfig = True
+math_eqref_format = "Eq. {number}"
+math_numfig = False
+
+# -- sphinx-codeautolink -----------------------------------------------------
+codeautolink_autodoc_inject = True
+
+# -- HTML output -------------------------------------------------------------
 html_theme = "shibuya"
 html_title = "wager"
 html_baseurl = "https://wager.quantclimate.com/"
+sitemap_url_scheme = "{link}"
+
+# -- Open Graph link previews (sphinxext-opengraph) --------------------------
+ogp_site_url = html_baseurl
+ogp_enable_meta_description = True
+ogp_social_cards = {"enable": False}
+
 html_static_path = ["stylesheets"]
 html_css_files = ["extra.css"]
-html_extra_path = ["_redirects"]
+html_extra_path = ["_redirects", "_headers"]
 
 html_theme_options = {
+    # `accent_color` names the Radix token family; stylesheets/extra.css
+    # re-tones the crimson scale to the QuantClimate ledger oxblood.
     "accent_color": "crimson",
+    "color_mode": "auto",  # follow the reader's light/dark preference
     "github_url": "https://github.com/QuantClimate/wager",
+    "nav_links": [
+        {"title": "PyPI", "url": "https://pypi.org/project/wager"},
+    ],
+    # shibuya renders the sidebar with `toctree(maxdepth=theme_toctree_maxdepth)`,
+    # and any non-zero value overrides `:maxdepth:` on each toctree in index.md
+    # (so autosummary stubs under the API page would leak into the sidebar).
+    # 0 hands depth control back to each toctree's `:maxdepth:`.
+    "toctree_maxdepth": 0,
+    # Open every level-1 entry so each caption group lists its pages flat
+    # instead of hiding them behind a chevron.
     "globaltoc_expand_depth": 1,
+}
+
+html_context = {
+    "github_user": "QuantClimate",
+    "github_repo": "wager",
+    "github_version": "main",
+    "doc_path": "docs",
 }
