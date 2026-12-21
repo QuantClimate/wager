@@ -1,0 +1,21 @@
+name: Feature request
+description: Propose a new capability, risk criterion, or API improvement.
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Problem and motivation
+      description: What decision-analysis workflow or limitation does this address?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed interface or behaviour
+      description: Sketch how you would expect to use this in wager.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Any workarounds or alternative designs you considered.

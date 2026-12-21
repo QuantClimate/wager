@@ -1,0 +1,34 @@
+cff-version: 1.2.0
+title: "wager: Framework-agnostic Bayesian decision analysis and Value of Information in Python"
+message: "If you use wager in your research, please cite it using the metadata from this file."
+type: software
+authors:
+  - family-names: Pinder
+    given-names: Thomas
+    email: tompinder@live.co.uk
+repository-code: "https://github.com/QuantClimate/wager"
+url: "https://wager.quantclimate.com/"
+abstract: >-
+  Framework-agnostic Bayesian decision analysis and Value of Information in
+  Python. wager sits downstream of probabilistic programming and forecasting
+  stacks and turns posterior draws into risk-aware decisions with chain-aware
+  Monte Carlo uncertainty.
+license: MIT
+version: "0.0.1"
+keywords:
+  - bayesian
+  - bayesian-decision-theory
+  - decision-theory
+  - decision-analysis
+  - value-of-information
+  - evpi
+  - cvar
+  - expected-shortfall
+  - risk-measures
+  - utility-theory
+  - uncertainty
+  - risk
+  - mcmc
+  - monte-carlo
+  - xarray
+  - probabilistic-programming

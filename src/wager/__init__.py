@@ -1,5 +1,7 @@
 """wager: Framework-agnostic Bayesian decision analysis and Value of Information."""
 
+from importlib.metadata import version
+
 from wager.beliefs import Belief
 from wager.criteria import (
     CARA,
@@ -27,4 +29,4 @@ __all__ = [
     "MeanCVaR",
     "from_callable",
 ]
-__version__ = "0.0.1"
+__version__ = version("wager")

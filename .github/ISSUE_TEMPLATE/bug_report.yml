@@ -1,0 +1,32 @@
+name: Bug report
+description: Report unexpected behaviour or a regression in wager.
+labels: ["bug", "needs-triage"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: A clear description of what went wrong and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: Self-contained Python snippet that triggers the bug.
+      render: python
+    validations:
+      required: true
+  - type: textarea
+    id: traceback
+    attributes:
+      label: Traceback or output
+      render: shell
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Python version, wager version, and operating system.
+      placeholder: "Python 3.12.x, wager 0.0.1, Linux"
+    validations:
+      required: true

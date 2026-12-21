@@ -1,8 +1,8 @@
 # wager
 
-**Framework-agnostic Bayesian decision analysis and Value of Information in Python.**
+Framework-agnostic Bayesian decision analysis and Value of Information in Python.
 
-`wager` sits downstream of `PyMC`, `NumPyro`, `Stan`, `GPJax`, `Impulso`, or raw `xarray`/NumPy draws and turns posterior uncertainty into risk-aware decisions with honest MCMC Monte Carlo uncertainty.
+`wager` sits downstream of `PyMC`, `NumPyro`, `Stan`, `GPJax`, `Impulso`, or raw `xarray` and NumPy draws, turning posterior uncertainty into risk-aware decisions alongside chain-aware Monte Carlo uncertainty estimates.
 
 ## Installation
 
@@ -10,11 +10,11 @@
 pip install wager
 ```
 
+`wager` requires Python 3.12 or later.
+
 ## Core Architecture
 
-- **`Belief`**: library-agnostic `xarray`-backed posterior container with typed constructors (`from_datatree`, `from_dataset`, `from_dataframe`, `from_mapping`, ...) preserving `("chain", "draw")` and domain coordinates.
-- **`Criterion`, `DifferentiableCriterion`, & `from_callable`**: risk-aware scoring seam (`ExpectedValue`, `CVaR`, `MeanCVaR`, `CARA`).
-- **`Decision`**: immutable discrete decision problem with native payoff/loss framing, `solve()`, `compare()`, and `evpi()`.
+A decision analysis in `wager` flows through three immutable components. A `Belief` wraps posterior or posterior-predictive draws in an `xarray`-backed container through typed constructors such as `from_datatree`, `from_dataset`, `from_dataframe`, and `from_mapping`, preserving `("chain", "draw")` sampling structure and any domain coordinates. A `Criterion` (or `DifferentiableCriterion`, or user-supplied scoring rule via `from_callable`) maps outcome draws to scalar scores under risk preferences including `ExpectedValue`, `CVaR`, `MeanCVaR`, and `CARA`. Finally, `Decision` combines a belief, a discrete action set, and either a payoff or positive-loss function to support `solve()`, `compare()`, and `evpi()`.
 
 ## Learn more
 
