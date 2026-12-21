@@ -1,5 +1,9 @@
 ## Agent skills
 
+### Coding standards
+
+Read `CODING_STANDARDS.md` during code review for judgement-call standards (tooling handles mechanical checks; see `Makefile`).
+
 ### Issue tracker
 
 Issues are tracked in GitHub Issues for `QuantClimate/wager`, using the `gh` CLI. See `docs/agents/issue-tracker.md`.

@@ -44,7 +44,7 @@ class DecisionResult(BaseModel):
         for idx, action in enumerate(actions):
             mark = "*" if action == self.best_action else " "
             vals = "  ".join(f"{float(self.table[c].values[idx]):14.4g}" for c in cols)
-            lines.append(f"{mark} {str(action):<6s}  {vals}")
+            lines.append(f"{mark} {action!s:<6s}  {vals}")
         return "\n".join(lines)
 
 

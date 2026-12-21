@@ -1,16 +1,23 @@
-.PHONY: install check test docs docs-ci docs-serve docs-clean help
+.PHONY: install check test test-floors docs docs-ci docs-serve docs-clean help
 
 install: ## Install dependencies with uv
 	@uv sync --dev
 
-check: ## Run lockfile, ruff, and ty checks
+check: ## Run lockfile, ruff, ty, and notebook kernelspec checks
 	@uv lock --locked
 	@uv run ruff check .
 	@uv run ruff format --check .
 	@uv run ty check
+	@bad=$$( { grep -L '^#     display_name: Python 3$$' docs/tutorials/*.py; grep -L '^#     name: python3$$' docs/tutorials/*.py; } | sort -u ); \
+		if [ -n "$$bad" ]; then echo "$$bad"; echo "Set 'display_name: Python 3' and 'name: python3' in jupytext header."; exit 1; fi
 
 test: ## Run unit tests with branch coverage
 	@uv run python -m pytest -W error -rsx --cov --cov-branch --cov-config=pyproject.toml --cov-report=xml
+
+test-floors: ## Run unit tests against lowest declared direct dependencies
+	@uv sync --python 3.12 --resolution lowest-direct --group dev
+	@uv run --no-sync python -m pytest tests -W error -q
+	@uv sync --locked --dev
 
 docs: ## Build Sphinx/MyST-NB docs (executes and caches notebooks)
 	@uv run --group docs sphinx-build -b html -d docs/_build/doctrees docs docs/_build/html

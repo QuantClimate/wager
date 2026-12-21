@@ -72,7 +72,15 @@ target-version = "py312"
 line-length = 88
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM"]
+select = ["E", "W", "F", "I", "UP", "B", "C4", "SIM", "PT", "PGH", "RUF", "TID"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"arviz".msg = "Keep wager backend-agnostic; use xarray.DataTree / duck-typing or arviz-stats."
+"pymc".msg = "Keep wager backend-agnostic; never import PPLs in wager."
+"jax".msg = "Keep wager backend-agnostic; never import JAX in wager."
+"matplotlib".msg = "Keep wager core free of plotting backends."
+"polars".msg = "Use narwhals rather than importing polars directly."
+"wager.config._Constants".msg = "Import `from wager.config import Constants as C` instead."
 
 [tool.ty.src]
 exclude = ["docs/**"]
