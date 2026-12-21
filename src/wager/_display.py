@@ -590,6 +590,8 @@ def build_evpi_renderable(result: EVPIResult) -> Group:
     header = Text.assemble(
         ("EVPI", "bold"),
         (" · ", "dim"),
+        (result.criterion, ""),
+        (" · ", "dim"),
         (result.sense, ""),
     )
 
@@ -608,12 +610,14 @@ def build_evpi_renderable(result: EVPIResult) -> Group:
         Text("EVPI", style="bold"),
         _rich_val_se(_fmt_num(result.value), _fmt_se(result.mc_se), bold=True),
     )
-    table.add_row(f"Current {label}", Text(_fmt_num(result.expected_current)))
-    table.add_row(f"Perfect-info {label}", Text(_fmt_num(result.expected_perfect_info)))
-    table.add_row(
-        "ESS",
-        Text(_fmt_ess(result.ess), style="yellow" if _is_low_ess(result.ess) else ""),
+    table.add_row(f"Current {label}", Text(_fmt_num(result.current_score)))
+    table.add_row(f"Perfect-info {label}", Text(_fmt_num(result.perfect_info_score)))
+    ess_style = (
+        "yellow"
+        if _is_low_ess(result.ess)
+        else ("dim" if not np.isfinite(result.ess) else "")
     )
+    table.add_row("ESS", Text(_fmt_ess(result.ess), style=ess_style))
 
     card = Panel.fit(
         table,
@@ -633,20 +637,22 @@ def format_evpi_html(result: EVPIResult) -> str:
     header_html = (
         '<div class="wager-header">'
         '<span class="wager-title">EVPI</span>'
+        f'<span class="wager-badge">{_esc(result.criterion)}</span>'
         f'<span class="wager-badge">{_esc(result.sense)}</span>'
         "</div>"
     )
     ess_str = _esc(_fmt_ess(result.ess))
-    ess_td = (
-        f'<span class="wager-warn-val">{ess_str}</span>'
-        if _is_low_ess(result.ess)
-        else ess_str
-    )
+    if _is_low_ess(result.ess):
+        ess_td = f'<span class="wager-warn-val">{ess_str}</span>'
+    elif not np.isfinite(result.ess):
+        ess_td = f'<span class="wager-muted">{ess_str}</span>'
+    else:
+        ess_td = ess_str
     evpi_val = _html_val_se(_fmt_num(result.value), _fmt_se(result.mc_se))
     rows = [
         ("EVPI", f"<strong>{evpi_val}</strong>"),
-        (f"Current {label}", _esc(_fmt_num(result.expected_current))),
-        (f"Perfect-info {label}", _esc(_fmt_num(result.expected_perfect_info))),
+        (f"Current {label}", _esc(_fmt_num(result.current_score))),
+        (f"Perfect-info {label}", _esc(_fmt_num(result.perfect_info_score))),
         ("ESS", ess_td),
     ]
     body = "".join(

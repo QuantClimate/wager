@@ -5,6 +5,7 @@ from importlib.metadata import version
 from wager.beliefs import Belief
 from wager.criteria import (
     CARA,
+    CashInvariantCriterion,
     Criterion,
     CVaR,
     DifferentiableCriterion,
@@ -20,6 +21,7 @@ __all__ = [
     "CARA",
     "Belief",
     "CVaR",
+    "CashInvariantCriterion",
     "ComparisonResult",
     "Constraint",
     "Criterion",

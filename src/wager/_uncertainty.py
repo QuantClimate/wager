@@ -113,3 +113,25 @@ def criterion_uncertainty(
             _, diff_se[j] = split_ess_and_mcse(psi_shaped[..., j] - best_psi)
 
     return mc_se, diff_se, ess
+
+
+def paired_diff_uncertainty(
+    criterion: Criterion,
+    paired_payoffs: xr.DataArray,
+    sample_dims: tuple[str, ...],
+) -> tuple[float, float]:
+    """Return ``(ess, mc_se)`` for ``rho(col 1) - rho(col 0)`` under CRN."""
+    if not isinstance(criterion, DifferentiableCriterion):
+        _, diff_se, _ = _bootstrap_uncertainty(
+            criterion, paired_payoffs, sample_dims, best_idx=0
+        )
+        return float("nan"), float(diff_se[1])
+
+    stacked = stack_samples(paired_payoffs, sample_dims)
+    psi_da = criterion.influence(stacked)
+    psi = np.asarray(
+        psi_da.transpose(C.SAMPLE_DIM, C.ACTION_DIM).values, dtype=np.float64
+    )
+    sample_shape = tuple(paired_payoffs.sizes[d] for d in sample_dims)
+    psi_diff = (psi[:, 1] - psi[:, 0]).reshape(sample_shape)
+    return split_ess_and_mcse(psi_diff)

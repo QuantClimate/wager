@@ -174,12 +174,12 @@ inventory_evpi
 # %% tags=["remove-input"]
 inv_evpi_val = float(inventory_evpi.value)
 inv_evpi_se = float(inventory_evpi.mc_se)
-inv_evpi_pct = 100.0 * inv_evpi_val / float(inventory_evpi.expected_current)
+inv_evpi_pct = 100.0 * inv_evpi_val / float(inventory_evpi.current_score)
 
 glue("inv_evpi_val", inv_evpi_val, display=False)
 glue("inv_evpi_se", inv_evpi_se, display=False)
 glue("inv_evpi_pct", inv_evpi_pct, display=False)
-glue("inv_perfect_payoff", float(inventory_evpi.expected_perfect_info), display=False)
+glue("inv_perfect_payoff", float(inventory_evpi.perfect_info_score), display=False)
 
 # %% [markdown]
 # Eliminating demand uncertainty altogether would raise expected net profit from
@@ -277,8 +277,8 @@ hedging_evpi
 # %% tags=["remove-input"]
 hedge_evpi_val = float(hedging_evpi.value)
 hedge_evpi_se = float(hedging_evpi.mc_se)
-hedge_perfect_loss = float(hedging_evpi.expected_perfect_info)
-hedge_evpi_pct = 100.0 * hedge_evpi_val / float(hedging_evpi.expected_current)
+hedge_perfect_loss = float(hedging_evpi.perfect_info_score)
+hedge_evpi_pct = 100.0 * hedge_evpi_val / float(hedging_evpi.current_score)
 
 glue("hedge_evpi_val", hedge_evpi_val, display=False)
 glue("hedge_evpi_se", hedge_evpi_se, display=False)

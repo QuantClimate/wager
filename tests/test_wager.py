@@ -15,6 +15,7 @@ from wager import (
     Constraint,
     CVaR,
     Decision,
+    EVPIResult,
     ExpectedValue,
     MeanCVaR,
     ThresholdProbability,
@@ -106,18 +107,115 @@ def test_evpi_payoff_and_loss_modes() -> None:
         {"A": [10.0, 0.0, 10.0, 0.0], "B": [0.0, 10.0, 0.0, 10.0]}
     )
     r1 = p_payoff.evpi()
+    assert r1.criterion == "expected_value"
     assert np.isclose(r1.value, 5.0)
-    assert np.isclose(r1.expected_current, 5.0)
-    assert np.isclose(r1.expected_perfect_info, 10.0)
+    assert np.isclose(r1.current_score, 5.0)
+    assert np.isclose(r1.perfect_info_score, 10.0)
 
     p_loss = Decision.from_losses(
         {"A": [0.0, 10.0, 0.0, 10.0], "B": [10.0, 0.0, 10.0, 0.0]}
     )
     r2 = p_loss.evpi()
+    assert r2.criterion == "expected_value"
     assert np.isclose(r2.value, 5.0)
-    assert np.isclose(r2.expected_current, 5.0)
-    assert np.isclose(r2.expected_perfect_info, 0.0)
+    assert np.isclose(r2.current_score, 5.0)
+    assert np.isclose(r2.perfect_info_score, 0.0)
     assert "EVPI" in str(r2)
+
+
+def test_risk_aware_evpi_buying_price_and_guardrails() -> None:
+    rng = np.random.default_rng(42)
+    z = rng.normal(loc=0.0, scale=10.0, size=1000)
+    payoff_prob = Decision.from_payoffs({"safe": np.zeros_like(z), "pos": z, "neg": -z})
+    loss_prob = Decision.from_losses(
+        {"safe": np.full_like(z, 10.0), "pos": 10.0 - z, "neg": 10.0 + z}
+    )
+
+    criteria = (
+        ExpectedValue(),
+        CVaR(alpha=0.10),
+        MeanCVaR(alpha=0.10, risk_weight=0.5),
+        CARA(risk_aversion=0.05),
+    )
+    max_payoff = payoff_prob.payoffs.max(dim="action")
+    for crit in criteria:
+        res_p = payoff_prob.evpi(crit)
+        assert res_p.criterion == crit.name
+        assert res_p.sense == "maximise"
+        assert res_p.value > 0.0
+        assert res_p.perfect_info_score > res_p.current_score
+        assert np.isclose(res_p.perfect_info_score - res_p.current_score, res_p.value)
+        # Cash-invariance buying-price identity: rho(max_a Y_a - v) == rho(Y_a*)
+        net_perfect = float(crit.score(max_payoff - res_p.value))
+        assert np.isclose(net_perfect, res_p.current_score, atol=1e-12)
+
+        res_l = loss_prob.evpi(crit)
+        assert res_l.criterion == crit.name
+        assert res_l.sense == "minimise"
+        assert res_l.value > 0.0
+        assert res_l.perfect_info_score < res_l.current_score
+        assert np.isclose(res_l.current_score - res_l.perfect_info_score, res_l.value)
+        # Same shift up to constant offset => identical EVPI value
+        assert np.isclose(res_l.value, res_p.value, atol=1e-12)
+
+    # CARA(0) reduces smoothly to ExpectedValue EVPI
+    assert np.isclose(
+        payoff_prob.evpi(CARA(risk_aversion=0.0)).value,
+        payoff_prob.evpi(ExpectedValue()).value,
+    )
+
+    # Strictly dominant action has zero EVPI and zero MCSE
+    dom = Decision.from_payoffs(
+        {"best": np.full(50, 10.0), "worst": np.full(50, 2.0)}
+    ).evpi(CVaR(alpha=0.10))
+    assert dom.value == 0.0
+    assert dom.mc_se == 0.0
+    assert np.isclose(dom.current_score, dom.perfect_info_score)
+
+    # Non-cash-invariant criteria are rejected explicitly
+    with pytest.raises(TypeError, match="not cash-invariant"):
+        payoff_prob.evpi(ThresholdProbability(threshold=0.0))
+    with pytest.raises(TypeError, match="not cash-invariant"):
+        payoff_prob.evpi(from_callable(lambda p: p.median(dim="sample"), name="med"))
+
+    class _FalseCashInvariant:
+        @property
+        def name(self) -> str:
+            return "false_ci"
+
+        @property
+        def is_cash_invariant(self) -> bool:
+            return False
+
+        def score(self, payoffs: xr.DataArray) -> xr.DataArray:
+            return payoffs.mean(dim="sample")
+
+    with pytest.raises(TypeError, match="not cash-invariant"):
+        payoff_prob.evpi(_FalseCashInvariant())
+
+    # Invalid non-Criterion input fails at boundary validation
+    with pytest.raises(ValidationError):
+        payoff_prob.evpi("not_a_criterion")  # ty: ignore[invalid-argument-type]
+
+    # EVPIResult validates ess (> 0 finite or NaN)
+    with pytest.raises(ValidationError, match="ess"):
+        EVPIResult(
+            sense="maximise",
+            value=1.0,
+            mc_se=0.1,
+            ess=0.0,
+            current_score=5.0,
+            perfect_info_score=6.0,
+        )
+    with pytest.raises(ValidationError, match="ess"):
+        EVPIResult(
+            sense="maximise",
+            value=1.0,
+            mc_se=0.1,
+            ess=float("inf"),
+            current_score=5.0,
+            perfect_info_score=6.0,
+        )
 
 
 def test_from_callable_and_validation_errors() -> None:
