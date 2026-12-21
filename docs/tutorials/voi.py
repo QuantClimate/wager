@@ -16,22 +16,23 @@
 # # Value of Information Analysis
 #
 # When posterior uncertainty leaves a decision close, collecting additional data
-# can be more valuable than refining the model alone. Value of Information (VoI)
+# can be more valuable than refining the model alone. Value of Information
 # analysis, founded in Bayesian decision theory by
-# {cite:t}`voi-raiffa1961applied`, puts an explicit monetary ceiling on further
-# research. In `wager`, the VoI triad progresses from the upper bound of
-# isolating which uncertain parameter drives the decision (EVPPI), to valuing a
-# concrete, finite-sample study against its cost (EVSI and ENBS).
+# {cite:t}`voi-raiffa1961applied`, places an explicit monetary ceiling on
+# further research. In `wager`, the workflow progresses from the upper bound of
+# resolving all uncertainty via EVPI, to isolating which uncertain parameter
+# drives the decision via EVPPI, to valuing a finite-sample study against its
+# cost via EVSI and ENBS.
 #
 # ## Setting up the decision problem
 #
-# Consider a regional utility deciding whether to deploy a grid-scale battery
-# asset (`deploy`) or remain with existing peaking contracts (`status_quo`).
-# Net present value in millions of pounds depends on three uncertain quantities
-# represented by 4 MCMC chains of 750 draws each: peak spread revenue
-# (`spread`), installation cost overrun (`overrun`), and a nuisance maintenance
-# index (`maintenance`) that affects both options equally and therefore plays no
-# role in the choice.
+# Consider a regional utility deciding between two actions: `deploy` installs a
+# grid-scale battery asset, whereas `status_quo` retains existing peaking
+# contracts. Net present value in millions of pounds depends on three uncertain
+# quantities represented by 4 MCMC chains of 750 draws each. Peak spread revenue
+# is stored in `spread`, installation cost overrun in `overrun`, and a nuisance
+# maintenance index in `maintenance` that affects both options equally and
+# therefore plays no role in the choice.
 
 # %%
 import numpy as np
@@ -136,7 +137,7 @@ glue("voi_evpi_risk_se", float(evpi_risk.mc_se), display=False)
 # ## Isolating key drivers with cross-fitted EVPPI
 #
 # Perfect information about every parameter is rarely attainable. Expected Value
-# of Partial Perfect Information (EVPPI) measures the gain from resolving a
+# of Partial Perfect Information, or EVPPI, measures the gain from resolving a
 # chosen subset of belief parameters while leaving all others uncertain.
 # Following the nonparametric regression approach of
 # {cite:t}`voi-strong2014estimating`, `Decision.evppi` estimates conditional
@@ -178,16 +179,16 @@ glue("voi_evppi_noise_se", float(evppi_noise.mc_se), display=False)
 # ## Valuing a proposed study: EVSI and ENBS
 #
 # Real studies deliver noisy finite samples rather than perfect knowledge.
-# Regression-based Expected Value of Sample Information (EVSI), introduced by
+# Regression-based Expected Value of Sample Information, or EVSI, introduced by
 # {cite:t}`voi-strong2015estimating`, applies the same cross-fitted smoother to
 # simulated study summary statistics drawn conditional on each posterior sample.
 #
 # Suppose an analyst proposes commissioning a market metering study that
 # observes $n$ independent regional pricing periods with observation standard
-# deviation £4.5m around the true `spread`, and summarises the data by the sample
-# mean. Passing a simulator callable and a `cost` in millions of pounds to
-# `Decision.evsi` reports both EVSI and the Expected Net Benefit of Sampling
-# (ENBS), defined as $\text{EVSI} - \text{cost}$.
+# deviation £4.5m around the true `spread`, and summarises the data by the
+# sample mean. Passing a simulator callable and a `cost` in millions of pounds
+# to `Decision.evsi` reports both EVSI and the Expected Net Benefit of Sampling,
+# written ENBS and defined as $\text{EVSI} - \text{cost}$.
 
 
 # %%
