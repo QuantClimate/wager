@@ -2,7 +2,11 @@
 
 ### Coding standards
 
-Read `CODING_STANDARDS.md` during code review for judgement-call standards (tooling handles mechanical checks; see `Makefile`).
+Read `docs/standards/CODING_STANDARDS.md` during code review for judgement-call standards (tooling handles mechanical checks; see `Makefile`).
+
+### Writing standards
+
+Read `docs/standards/WRITING_STANDARDS.md` before writing or reviewing documentation, tutorials, READMEs, or prose.
 
 ### Pre-push CI verification
 
