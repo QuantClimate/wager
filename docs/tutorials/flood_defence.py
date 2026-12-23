@@ -392,11 +392,12 @@ _glue(
 # annual protection level.
 
 # %%
-catastrophic_prob = decision.solve(wager.ThresholdProbability(threshold=65.0))
-safety_standard = wager.Constraint(
-    wager.ThresholdProbability(threshold=65.0),
-    upper=0.05,
-)
+catastrophic_loss = wager.ThresholdProbability(threshold=65.0)
+catastrophic_prob = decision.solve(catastrophic_loss)
+catastrophic_prob
+
+# %%
+safety_standard = wager.Constraint(catastrophic_loss, upper=0.05)
 constrained = decision.compare(risk_criteria, constraints=[safety_standard])
 constrained
 
@@ -416,8 +417,8 @@ _glue(
 
 # %% [markdown]
 # The 5% safety constraint eliminates 4.6 m, {glue:text}`flood_plugin_best:.1f` m
-# with a {glue:text}`flood_p_cat_plugin:.1f`% catastrophic-loss probability, and
-# the unconstrained risk-neutral winner {glue:text}`flood_ev_best:.1f` m with a
+# at {glue:text}`flood_p_cat_plugin:.1f`% catastrophic-loss probability, and the
+# unconstrained risk-neutral winner {glue:text}`flood_ev_best:.1f` m at
 # {glue:text}`flood_p_cat_ev:.1f`% catastrophic-loss probability. Under the
 # constraint, `ExpectedValue` shifts upward to
 # {glue:text}`flood_const_ev_best:.1f` m where catastrophic-loss probability
