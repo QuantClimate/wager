@@ -20,6 +20,7 @@ A decision analysis in `wager` flows through three immutable components. A `Beli
 
 - [Risk-Aware Decisions with wager](tutorials/quickstart.py) — end-to-end payoff, positive-loss, EVPI, and custom criteria walkthrough
 - [Value of Information Analysis](tutorials/voi.py) — risk-aware EVPI, cross-fitted EVPPI, and EVSI / ENBS study valuation
+- [Parametric Frost Protection and Weather Insurance](tutorials/weather_insurance.py) — Bayesian climate modelling, basis risk, solvency constraints, and forecast valuation
 - [API Reference](reference/index.md) — complete public API documentation
 
 ```{toctree}
@@ -29,6 +30,14 @@ A decision analysis in `wager` flows through three immutable components. A `Beli
 
 tutorials/quickstart
 tutorials/voi
+```
+
+```{toctree}
+:hidden:
+:maxdepth: 1
+:caption: Case Studies
+
+tutorials/weather_insurance
 ```
 
 ```{toctree}
