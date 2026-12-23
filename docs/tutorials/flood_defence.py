@@ -69,7 +69,6 @@ from pathlib import Path
 
 import numpy as np
 import xarray as xr
-from myst_nb import glue
 from scipy.optimize import minimize
 
 import wager
@@ -91,11 +90,31 @@ PORT_PIRIE_LEVELS = np.array(
 )
 # fmt: on
 
-CACHE_PATH = (
-    Path("docs/tutorials/data/flood_defence_posterior.nc")
-    if Path("docs/tutorials").is_dir()
-    else Path("data/flood_defence_posterior.nc")
-)
+
+def _resolve_cache_path(filename: str) -> Path:
+    if "__file__" in globals():
+        return Path(__file__).resolve().parent / "data" / filename
+    for base in (Path("docs/tutorials"), Path("tutorials"), Path(".")):
+        if (base / "data" / filename).exists():
+            return base / "data" / filename
+    return Path("data") / filename
+
+
+CACHE_PATH = _resolve_cache_path("flood_defence_posterior.nc")
+
+
+def _sample_gev(
+    mu: np.ndarray,
+    sigma: np.ndarray,
+    xi: np.ndarray,
+    scaled_exp: np.ndarray,
+) -> np.ndarray:
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where(
+            np.abs(xi) < 1e-7,
+            mu - sigma * np.log(scaled_exp),
+            mu + (sigma / xi) * (np.power(scaled_exp, -xi) - 1.0),
+        )
 
 
 def _gev_log_posterior(theta: np.ndarray, obs: np.ndarray) -> float:
@@ -119,23 +138,17 @@ def _gev_log_posterior(theta: np.ndarray, obs: np.ndarray) -> float:
     return log_lik + float(log_prior)
 
 
-def fit_port_pirie_gev(
-    obs: np.ndarray,
-    *,
-    n_chains: int = 4,
-    n_draws: int = 1000,
-    burnin: int = 1000,
-    thin: int = 5,
-    horizon_years: int = 50,
-    seed: int = 2026,
-) -> xr.Dataset:
+def fit_port_pirie_gev(obs: np.ndarray) -> xr.Dataset:
+    n_chains, n_draws, burnin, thin, horizon_years = 4, 1000, 1000, 5, 50
     opt = minimize(
         lambda th: -_gev_log_posterior(th, obs),
         x0=np.array([3.87, np.log(0.20), -0.05]),
         method="BFGS",
     )
+    if not opt.success:
+        raise RuntimeError(f"GEV MAP optimisation failed: {opt.message}")
     chol = np.linalg.cholesky(opt.hess_inv) * (2.38 / np.sqrt(3.0))
-    rng = np.random.default_rng(seed)
+    rng = np.random.default_rng(2026)
     draws = np.empty((n_chains, n_draws, 3), dtype=np.float64)
 
     for chain in range(n_chains):
@@ -153,18 +166,9 @@ def fit_port_pirie_gev(
                 draws[chain, out_idx] = cur
                 out_idx += 1
 
-    mu = draws[:, :, 0]
-    sigma = np.exp(draws[:, :, 1])
-    xi = draws[:, :, 2]
-
+    mu, sigma, xi = draws[:, :, 0], np.exp(draws[:, :, 1]), draws[:, :, 2]
     unit_exp = rng.exponential(scale=1.0, size=(n_chains, n_draws))
-    with np.errstate(divide="ignore", invalid="ignore"):
-        peak_level = np.where(
-            np.abs(xi) < 1e-7,
-            mu - sigma * np.log(unit_exp / horizon_years),
-            mu + (sigma / xi) * (np.power(unit_exp / horizon_years, -xi) - 1.0),
-        )
-
+    peak_level = _sample_gev(mu, sigma, xi, unit_exp / horizon_years)
     damage_cost = rng.lognormal(
         mean=np.log(150.0), sigma=0.30, size=(n_chains, n_draws)
     )
@@ -192,27 +196,25 @@ else:
     posterior.to_netcdf(CACHE_PATH, engine="scipy")
 
 # %% tags=["remove-input"]
-mu_mean = float(posterior["location"].mean())
-mu_sd = float(posterior["location"].std())
-sigma_mean = float(posterior["scale"].mean())
-sigma_sd = float(posterior["scale"].std())
-xi_mean = float(posterior["shape"].mean())
-xi_sd = float(posterior["shape"].std())
-xi_pos_pct = 100.0 * float((posterior["shape"] > 0.0).mean())
-peak_mean = float(posterior["peak_level"].mean())
-peak_q95 = float(posterior["peak_level"].quantile(0.95))
-dmg_mean = float(posterior["damage_cost"].mean())
+from myst_nb import glue
 
-glue("flood_mu_mean", mu_mean, display=False)
-glue("flood_mu_sd", mu_sd, display=False)
-glue("flood_sigma_mean", sigma_mean, display=False)
-glue("flood_sigma_sd", sigma_sd, display=False)
-glue("flood_xi_mean", xi_mean, display=False)
-glue("flood_xi_sd", xi_sd, display=False)
-glue("flood_xi_pos_pct", xi_pos_pct, display=False)
-glue("flood_peak_mean", peak_mean, display=False)
-glue("flood_peak_q95", peak_q95, display=False)
-glue("flood_dmg_mean", dmg_mean, display=False)
+
+def _glue(**values: float) -> None:
+    for name, val in values.items():
+        glue(f"flood_{name}", float(val), display=False)
+
+
+_glue(
+    mu_mean=posterior["location"].mean(),
+    mu_sd=posterior["location"].std(),
+    sigma_mean=posterior["scale"].mean(),
+    sigma_sd=posterior["scale"].std(),
+    xi_mean=posterior["shape"].mean(),
+    xi_sd=posterior["shape"].std(),
+    xi_pos_pct=100.0 * (posterior["shape"] > 0.0).mean(),
+    peak_mean=posterior["peak_level"].mean(),
+    peak_q95=posterior["peak_level"].quantile(0.95),
+)
 
 # %% [markdown]
 # The MCMC posterior centres at $\mu =$ {glue:text}`flood_mu_mean:.3f` ±
@@ -270,9 +272,9 @@ decision = wager.Decision(
 # %% [markdown]
 # ## Why plug-in point estimates under-build
 #
-# A common shortcut substitutes posterior means into the engineering loss
-# formula before optimising. Because the mean 50-year surge is
-# {glue:text}`flood_peak_mean:.2f` m, any wall taller than
+# A common shortcut substitutes the mean 50-year surge and mean inundation
+# damage into the engineering loss formula before optimising. Because the mean
+# 50-year surge is {glue:text}`flood_peak_mean:.2f` m, any wall taller than
 # {glue:text}`flood_peak_mean:.2f` m incurs zero flood damage under a plug-in
 # evaluation, ignoring the skewed right tail of storm surges. Solving the
 # Bayesian decision problem under `wager.ExpectedValue()` integrates loss over
@@ -291,36 +293,33 @@ plugin_ds = xr.Dataset(
 )
 plugin_losses = {h: float(defence_loss(h, plugin_ds)) for h in crest_heights}
 plugin_best = min(plugin_losses, key=lambda h: plugin_losses[h])
-plugin_apparent = plugin_losses[plugin_best]
-plugin_true_ev = float(ev_result.table["score"].sel(action=plugin_best))
-plugin_true_se = float(ev_result.table["mc_se"].sel(action=plugin_best))
-plugin_penalty = float(ev_result.table["diff"].sel(action=plugin_best))
-plugin_penalty_se = float(ev_result.table["diff_se"].sel(action=plugin_best))
-
 ev_best = float(ev_result.best_action)
 ev_best_score = float(ev_result.best_score)
-ev_best_se = float(ev_result.table["mc_se"].sel(action=ev_best))
-ev_runner_diff = float(ev_result.table["diff"].sel(action=5.5))
-ev_runner_se = float(ev_result.table["diff_se"].sel(action=5.5))
-ev_best_ess = float(ev_result.table["ess"].sel(action=ev_best))
-
-glue("flood_plugin_best", plugin_best, display=False)
-glue("flood_plugin_apparent", plugin_apparent, display=False)
-glue("flood_plugin_true_ev", plugin_true_ev, display=False)
-glue("flood_plugin_true_se", plugin_true_se, display=False)
-glue("flood_plugin_penalty", plugin_penalty, display=False)
-glue("flood_plugin_penalty_se", plugin_penalty_se, display=False)
-glue("flood_ev_best", ev_best, display=False)
-glue("flood_ev_best_score", ev_best_score, display=False)
-glue("flood_ev_best_se", ev_best_se, display=False)
-glue("flood_ev_runner_diff", ev_runner_diff, display=False)
-glue("flood_ev_runner_se", ev_runner_se, display=False)
-glue("flood_ev_best_ess", ev_best_ess, display=False)
+ev_tbl = ev_result.table
+ev_runner = float(
+    ev_tbl["score"].where(ev_tbl["score"]["action"] != ev_best, drop=True).idxmin()
+)
+_glue(
+    plugin_best=plugin_best,
+    plugin_apparent=plugin_losses[plugin_best],
+    plugin_true_ev=ev_tbl["score"].sel(action=plugin_best),
+    plugin_true_se=ev_tbl["mc_se"].sel(action=plugin_best),
+    plugin_penalty=ev_tbl["diff"].sel(action=plugin_best),
+    plugin_penalty_se=ev_tbl["diff_se"].sel(action=plugin_best),
+    ev_best=ev_best,
+    ev_best_score=ev_best_score,
+    ev_best_se=ev_tbl["mc_se"].sel(action=ev_best),
+    ev_runner=ev_runner,
+    ev_runner_diff=ev_tbl["diff"].sel(action=ev_runner),
+    ev_runner_se=ev_tbl["diff_se"].sel(action=ev_runner),
+    ev_best_ess=ev_tbl["ess"].sel(action=ev_best),
+)
 
 # %% [markdown]
-# Plugging in the posterior means selects a {glue:text}`flood_plugin_best:.1f` m
-# seawall at an apparent cost of AUD {glue:text}`flood_plugin_apparent:.2f`m
-# because {glue:text}`flood_plugin_best:.1f` m clears the
+# Plugging in the posterior-predictive means selects a
+# {glue:text}`flood_plugin_best:.1f` m seawall at an apparent cost of
+# AUD {glue:text}`flood_plugin_apparent:.2f`m because
+# {glue:text}`flood_plugin_best:.1f` m clears the
 # {glue:text}`flood_peak_mean:.2f` m mean surge. Evaluated across the full
 # belief, however, that {glue:text}`flood_plugin_best:.1f` m design carries a
 # true expected 50-year loss of AUD {glue:text}`flood_plugin_true_ev:.2f`m ±
@@ -330,7 +329,8 @@ glue("flood_ev_best_ess", ev_best_ess, display=False)
 # AUD {glue:text}`flood_ev_best_se:.2f`m, saving
 # AUD {glue:text}`flood_plugin_penalty:.2f`m ±
 # AUD {glue:text}`flood_plugin_penalty_se:.2f`m relative to the plug-in design
-# and beating the 5.5 m runner-up by AUD {glue:text}`flood_ev_runner_diff:.2f`m ±
+# and beating the {glue:text}`flood_ev_runner:.1f` m runner-up by
+# AUD {glue:text}`flood_ev_runner_diff:.2f`m ±
 # AUD {glue:text}`flood_ev_runner_se:.2f`m with a split-chain ESS of
 # {glue:text}`flood_ev_best_ess:.0f`.
 #
@@ -355,19 +355,18 @@ unconstrained = decision.compare(risk_criteria)
 unconstrained
 
 # %% tags=["remove-input"]
-cara_best = float(unconstrained.winners["cara(0.02)"])
-mcvar_best = float(unconstrained.winners["mean_cvar(0.05, w=0.5)"])
 cvar_best = float(unconstrained.winners["cvar(0.05)"])
-cvar_52 = float(unconstrained.table["score"].sel(criterion="cvar(0.05)", action=5.2))
-cvar_61 = float(unconstrained.table["score"].sel(criterion="cvar(0.05)", action=6.1))
-cvar_drop = cvar_52 - cvar_61
-
-glue("flood_cara_best", cara_best, display=False)
-glue("flood_mcvar_best", mcvar_best, display=False)
-glue("flood_cvar_best", cvar_best, display=False)
-glue("flood_cvar_52", cvar_52, display=False)
-glue("flood_cvar_61", cvar_61, display=False)
-glue("flood_cvar_drop", cvar_drop, display=False)
+cvar_scores = unconstrained.table["score"].sel(criterion="cvar(0.05)")
+cvar_at_ev = float(cvar_scores.sel(action=ev_best))
+cvar_at_best = float(cvar_scores.sel(action=cvar_best))
+_glue(
+    cara_best=unconstrained.winners["cara(0.02)"],
+    mcvar_best=unconstrained.winners["mean_cvar(0.05, w=0.5)"],
+    cvar_best=cvar_best,
+    cvar_at_ev=cvar_at_ev,
+    cvar_at_best=cvar_at_best,
+    cvar_drop=cvar_at_ev - cvar_at_best,
+)
 
 # %% [markdown]
 # The four criteria trace a monotonic staircase of crest heights as tail
@@ -375,23 +374,25 @@ glue("flood_cvar_drop", cvar_drop, display=False)
 # `CARA` with AUD 50m tolerance selects {glue:text}`flood_cara_best:.1f` m,
 # `MeanCVaR(0.05, w=0.5)` selects {glue:text}`flood_mcvar_best:.1f` m, and pure
 # `CVaR(0.05)` selects {glue:text}`flood_cvar_best:.1f` m. Moving from the
-# risk-neutral 5.2 m wall to the 6.1 m wall cuts average loss in the worst 5%
-# of 50-year scenarios from AUD {glue:text}`flood_cvar_52:.2f`m to
-# AUD {glue:text}`flood_cvar_61:.2f`m, a tail reduction of
+# risk-neutral {glue:text}`flood_ev_best:.1f` m wall to the
+# {glue:text}`flood_cvar_best:.1f` m wall cuts average loss in the worst 5% of
+# 50-year scenarios from AUD {glue:text}`flood_cvar_at_ev:.2f`m to
+# AUD {glue:text}`flood_cvar_at_best:.2f`m, a tail reduction of
 # AUD {glue:text}`flood_cvar_drop:.2f`m.
 #
 # Coastal design codes frequently couple economic optimisation with an explicit
-# safety standard limiting the probability of catastrophic failure over the
-# design horizon. Because the tallest candidate embankment costs AUD 55.30m to
-# construct, total 50-year loss exceeds AUD 65m if and only if an overtopping
+# safety standard limiting the probability of catastrophic loss over the design
+# horizon. Because the tallest candidate embankment costs AUD 55.30m to
+# construct, total 50-year loss can exceed AUD 65m only if an overtopping
 # breach occurs. Under `loss=` framing, `wager.ThresholdProbability(threshold=65.0)`
-# evaluates the exact breach probability $\mathbb{P}(\text{loss} > 65)$, and
-# wrapping it in `wager.Constraint(..., upper=0.05)` enforces a maximum 5%
-# exceedance probability over 50 years, corresponding roughly to a
-# 1-in-1,000-year annual protection level.
+# evaluates the catastrophic-loss exceedance probability
+# $\mathbb{P}(\text{loss} > 65)$, and wrapping it in
+# `wager.Constraint(..., upper=0.05)` enforces a maximum 5% chance of
+# catastrophic loss over 50 years, corresponding roughly to a 1-in-1,000-year
+# annual protection level.
 
 # %%
-breach_prob = decision.solve(wager.ThresholdProbability(threshold=65.0))
+catastrophic_prob = decision.solve(wager.ThresholdProbability(threshold=65.0))
 safety_standard = wager.Constraint(
     wager.ThresholdProbability(threshold=65.0),
     upper=0.05,
@@ -400,29 +401,27 @@ constrained = decision.compare(risk_criteria, constraints=[safety_standard])
 constrained
 
 # %% tags=["remove-input"]
-p_breach_49 = 100.0 * float(breach_prob.table["score"].sel(action=4.9))
-p_breach_52 = 100.0 * float(breach_prob.table["score"].sel(action=5.2))
-p_breach_55 = 100.0 * float(breach_prob.table["score"].sel(action=5.5))
 const_ev_best = float(constrained.winners["expected_value"])
 const_ev_score = float(
     constrained.table["score"].sel(criterion="expected_value", action=const_ev_best)
 )
-compliance_premium = const_ev_score - ev_best_score
-
-glue("flood_p_breach_49", p_breach_49, display=False)
-glue("flood_p_breach_52", p_breach_52, display=False)
-glue("flood_p_breach_55", p_breach_55, display=False)
-glue("flood_const_ev_best", const_ev_best, display=False)
-glue("flood_const_ev_score", const_ev_score, display=False)
-glue("flood_compliance_premium", compliance_premium, display=False)
+cat_scores = catastrophic_prob.table["score"]
+_glue(
+    p_cat_plugin=100.0 * cat_scores.sel(action=plugin_best),
+    p_cat_ev=100.0 * cat_scores.sel(action=ev_best),
+    p_cat_const=100.0 * cat_scores.sel(action=const_ev_best),
+    const_ev_best=const_ev_best,
+    compliance_premium=const_ev_score - ev_best_score,
+)
 
 # %% [markdown]
-# The 5% safety constraint eliminates 4.6 m, 4.9 m with a
-# {glue:text}`flood_p_breach_49:.1f`% breach probability, and the unconstrained
-# risk-neutral winner 5.2 m with a {glue:text}`flood_p_breach_52:.1f`% breach
-# probability. Under the constraint, `ExpectedValue` shifts upward to
-# {glue:text}`flood_const_ev_best:.1f` m where catastrophic breach probability
-# drops to {glue:text}`flood_p_breach_55:.1f`%, quantifying the expected-loss
+# The 5% safety constraint eliminates 4.6 m, {glue:text}`flood_plugin_best:.1f` m
+# with a {glue:text}`flood_p_cat_plugin:.1f`% catastrophic-loss probability, and
+# the unconstrained risk-neutral winner {glue:text}`flood_ev_best:.1f` m with a
+# {glue:text}`flood_p_cat_ev:.1f`% catastrophic-loss probability. Under the
+# constraint, `ExpectedValue` shifts upward to
+# {glue:text}`flood_const_ev_best:.1f` m where catastrophic-loss probability
+# drops to {glue:text}`flood_p_cat_const:.1f`%, quantifying the expected-loss
 # compliance premium at AUD {glue:text}`flood_compliance_premium:.2f`m. The three
 # risk-averse criteria already satisfy the safety standard and keep their
 # unconstrained winners.
@@ -445,11 +444,13 @@ evpi_risk = decision.evpi(wager.MeanCVaR(alpha=0.05, risk_weight=0.5))
 evpi_risk
 
 # %% tags=["remove-input"]
-glue("flood_evpi_ev", float(evpi_ev.value), display=False)
-glue("flood_evpi_ev_se", float(evpi_ev.mc_se), display=False)
-glue("flood_evpi_perf", float(evpi_ev.perfect_info_score), display=False)
-glue("flood_evpi_risk", float(evpi_risk.value), display=False)
-glue("flood_evpi_risk_se", float(evpi_risk.mc_se), display=False)
+_glue(
+    evpi_ev=evpi_ev.value,
+    evpi_ev_se=evpi_ev.mc_se,
+    evpi_perf=evpi_ev.perfect_info_score,
+    evpi_risk=evpi_risk.value,
+    evpi_risk_se=evpi_risk.mc_se,
+)
 
 # %% [markdown]
 # Eliminating all uncertainty before choosing the crest height would cut
@@ -481,21 +482,15 @@ evppi_damage = decision.evppi("damage_cost")
 evppi_damage
 
 # %% tags=["remove-input"]
-evppi_haz_val = float(evppi_hazard.value)
-evppi_haz_se = float(evppi_hazard.mc_se)
-evppi_shp_val = float(evppi_shape.value)
-evppi_shp_se = float(evppi_shape.mc_se)
-evppi_dmg_val = float(evppi_damage.value)
-evppi_dmg_se = float(evppi_damage.mc_se)
-shape_share_pct = 100.0 * evppi_shp_val / evppi_haz_val
-
-glue("flood_evppi_haz", evppi_haz_val, display=False)
-glue("flood_evppi_haz_se", evppi_haz_se, display=False)
-glue("flood_evppi_shp", evppi_shp_val, display=False)
-glue("flood_evppi_shp_se", evppi_shp_se, display=False)
-glue("flood_evppi_dmg", evppi_dmg_val, display=False)
-glue("flood_evppi_dmg_se", evppi_dmg_se, display=False)
-glue("flood_shape_share_pct", shape_share_pct, display=False)
+_glue(
+    evppi_haz=evppi_hazard.value,
+    evppi_haz_se=evppi_hazard.mc_se,
+    evppi_shp=evppi_shape.value,
+    evppi_shp_se=evppi_shape.mc_se,
+    evppi_dmg=evppi_damage.value,
+    evppi_dmg_se=evppi_damage.mc_se,
+    shape_share_pct=100.0 * evppi_shape.value / evppi_hazard.value,
+)
 
 # %% [markdown]
 # Resolving the three GEV hazard parameters is worth
@@ -505,10 +500,11 @@ glue("flood_shape_share_pct", shape_share_pct, display=False)
 # or {glue:text}`flood_shape_share_pct:.0f`% of the entire hazard value. By
 # contrast, resolving `damage_cost` yields an EVPPI of
 # AUD {glue:text}`flood_evppi_dmg:.2f`m ± AUD {glue:text}`flood_evppi_dmg_se:.2f`m,
-# centred on zero thanks to chain-aware cross-fitting. With 65 years of local
-# tide-gauge records already pinning down location and scale, the high-value
-# research target is the upper-tail shape of extreme surges rather than
-# additional property-valuation surveys.
+# statistically indistinguishable from zero, showing that cross-fitting avoids
+# upward overfitting bias when a parameter rarely changes the optimal action.
+# With 65 years of local tide-gauge records already pinning down location and
+# scale, the high-value research target is the upper-tail shape of extreme
+# surges rather than additional property-valuation surveys.
 #
 # We now evaluate two concrete data-collection proposals using regression-based
 # EVSI following {cite:t}`flood-strong2015estimating`. Both proposals pool
@@ -525,18 +521,15 @@ glue("flood_shape_share_pct", shape_share_pct, display=False)
 # %%
 def make_regional_surge_study(n_station_years: int):
     def simulate_lmoments(ds: xr.Dataset, gen: np.random.Generator) -> np.ndarray:
-        mu_s = ds["location"].values[..., None]
-        sig_s = ds["scale"].values[..., None]
-        xi_s = ds["shape"].values[..., None]
         unit_exp = gen.exponential(
             scale=1.0, size=(*ds["location"].shape, n_station_years)
         )
-        with np.errstate(divide="ignore", invalid="ignore"):
-            obs = np.where(
-                np.abs(xi_s) < 1e-7,
-                mu_s - sig_s * np.log(unit_exp),
-                mu_s + (sig_s / xi_s) * (np.power(unit_exp, -xi_s) - 1.0),
-            )
+        obs = _sample_gev(
+            ds["location"].values[..., None],
+            ds["scale"].values[..., None],
+            ds["shape"].values[..., None],
+            unit_exp,
+        )
         ordered = np.sort(obs, axis=-1)
         idx = np.arange(n_station_years, dtype=np.float64)
         b0 = np.mean(ordered, axis=-1)
@@ -570,21 +563,15 @@ study_basin = decision.evsi(
 study_basin
 
 # %% tags=["remove-input"]
-evsi_reg = float(study_regional.value)
-evsi_reg_se = float(study_regional.mc_se)
-enbs_reg = float(study_regional.net_benefit or 0.0)
-evsi_bas = float(study_basin.value)
-evsi_bas_se = float(study_basin.mc_se)
-enbs_bas = float(study_basin.net_benefit or 0.0)
-marginal_gain = evsi_bas - evsi_reg
-
-glue("flood_evsi_reg", evsi_reg, display=False)
-glue("flood_evsi_reg_se", evsi_reg_se, display=False)
-glue("flood_enbs_reg", enbs_reg, display=False)
-glue("flood_evsi_bas", evsi_bas, display=False)
-glue("flood_evsi_bas_se", evsi_bas_se, display=False)
-glue("flood_enbs_bas", enbs_bas, display=False)
-glue("flood_marginal_gain", marginal_gain, display=False)
+_glue(
+    evsi_reg=study_regional.value,
+    evsi_reg_se=study_regional.mc_se,
+    enbs_reg=study_regional.net_benefit or 0.0,
+    evsi_bas=study_basin.value,
+    evsi_bas_se=study_basin.mc_se,
+    enbs_bas=study_basin.net_benefit or 0.0,
+    marginal_gain=study_basin.value - study_regional.value,
+)
 
 # %% [markdown]
 # The compact regional reanalysis costing AUD 0.60m delivers an EVSI of
