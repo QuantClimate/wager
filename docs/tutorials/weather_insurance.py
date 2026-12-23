@@ -337,8 +337,20 @@ ev_result
 # %% tags=["remove-input"]
 assert ev_result.best_action == "uninsured"
 st = posterior["station_temp"]
-fair_param = float(index_payout(st, strike=-0.5, tick=80.0, cap=240.0).mean())
-fair_cat = float(index_payout(st, strike=-1.5, tick=75.0, cap=180.0).mean())
+param_contract = ACTION_SPECS["parametric_cover"][2]
+cat_contract = ACTION_SPECS["fans_plus_cover"][2]
+assert param_contract is not None
+assert cat_contract is not None
+fair_param = float(
+    index_payout(
+        st, strike=param_contract[0], tick=param_contract[1], cap=param_contract[2]
+    ).mean()
+)
+fair_cat = float(
+    index_payout(
+        st, strike=cat_contract[0], tick=cat_contract[1], cap=cat_contract[2]
+    ).mean()
+)
 ev_tbl = ev_result.table
 _glue_all(
     {
@@ -529,11 +541,14 @@ evpi_cara
 evpi_mcvar = frost_decision.evpi(wager.MeanCVaR(alpha=0.05, risk_weight=0.5))
 evpi_mcvar
 
-# %% tags=["remove-input"]
+# %%
 ops_decision = wager.Decision(
     belief, actions=["uninsured", "frost_fans"], payoff=seasonal_profit
 )
 ops_evpi = ops_decision.evpi()
+ops_evpi
+
+# %% tags=["remove-input"]
 _glue_all(
     {
         "weather_evpi_ev": _gbp(float(evpi_neutral.value)),
@@ -656,14 +671,18 @@ bespoke_evsi = frost_decision.evsi(
 )
 bespoke_evsi
 
-# %% tags=["remove-input"]
+# %%
 ops_outlook = ops_decision.evsi(simulate=subseasonal_outlook, seed=42, cost=4.0)
+ops_outlook
+
+# %% tags=["remove-input"]
 _glue_all(
     {
         "weather_evsi_out": _gbp(float(outlook_evsi.value)),
         "weather_evsi_out_se": _gbp(float(outlook_evsi.mc_se)),
         "weather_enbs_out": _gbp(float(outlook_evsi.net_benefit or 0.0), signed=True),
         "weather_ops_evsi_out": _gbp(float(ops_outlook.value)),
+        "weather_ops_evsi_out_se": _gbp(float(ops_outlook.mc_se)),
         "weather_ops_enbs_out": _gbp(
             float(ops_outlook.net_benefit or 0.0), signed=True
         ),
@@ -684,12 +703,13 @@ _glue_all(
 # {glue:text}`weather_evsi_out` ± {glue:text}`weather_evsi_out_se` and an ENBS of
 # {glue:text}`weather_enbs_out` under fixed seasonal tariffs; even when
 # restricted purely to the operational wind-machine choice, its EVSI is
-# {glue:text}`weather_ops_evsi_out` and its ENBS remains
-# {glue:text}`weather_ops_enbs_out`. Commissioning the £28.0k bespoke dynamical
-# and microclimate package raises EVSI to {glue:text}`weather_evsi_besp` ±
-# {glue:text}`weather_evsi_besp_se`, adding only {glue:text}`weather_extra_evsi`
-# of decision value for an extra {glue:text}`weather_extra_fee` in fees and
-# pushing ENBS to {glue:text}`weather_enbs_besp`.
+# {glue:text}`weather_ops_evsi_out` ± {glue:text}`weather_ops_evsi_out_se` and
+# its ENBS remains {glue:text}`weather_ops_enbs_out`. Commissioning the £28.0k
+# bespoke dynamical and microclimate package raises EVSI to
+# {glue:text}`weather_evsi_besp` ± {glue:text}`weather_evsi_besp_se`, adding
+# only {glue:text}`weather_extra_evsi` of decision value for an extra
+# {glue:text}`weather_extra_fee` in fees and pushing ENBS to
+# {glue:text}`weather_enbs_besp`.
 #
 # ## References
 #
