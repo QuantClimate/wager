@@ -44,18 +44,22 @@
 # quarterly post-launch operations costs in thousands of pounds from 8 prior
 # billing migrations.
 #
-# We model the five unknown quantities jointly on an unconstrained scale:
+# We model the five unknown parameters jointly on an unconstrained real scale:
 # baseline control log-odds $\alpha$, log-odds treatment lift $\tau$, log-margin
-# location $\mu_m$ and log-scale $\log \sigma_m$, and mean quarterly operations
-# cost $\mu_{\text{ops}}$. The treatment lift carries a zero-centred sceptical
-# prior $\tau \sim \mathcal{N}(0, 0.25^2)$, reflecting historical experience
-# that most checkout changes yield modest relative effects, while control
-# conversion rate is centred at 4.4% on the logit scale. Following
-# {cite:t}`ab-gelman2013bayesian`, we locate the posterior mode and curvature
-# numerically and run four independent Laplace-calibrated random-walk
-# Metropolis-Hastings chains, storing 1,000 post-warmup draws per chain in an
-# `xarray.Dataset` cached to NetCDF. Setting `WAGER_REFIT=1` re-runs the sampler
-# from scratch.
+# location $\mu_m$ and log-scale $\log \sigma_m$, and log-scale location
+# $\mu_{\text{ops}}$ of single-migration operations cost with known log-scale
+# dispersion $\sigma_{\text{ops}} = 0.22$. The treatment lift carries a
+# zero-centred sceptical prior $\tau \sim \mathcal{N}(0, 0.25^2)$, reflecting
+# historical experience that most checkout changes yield modest relative
+# effects, while control conversion rate is centred at 4.4% on the logit scale.
+# Because the upcoming rollout is a single migration rather than an average over
+# many future releases, we draw a log-normal posterior-predictive `ops_cost`
+# conditional on $\mu_{\text{ops}}$ for each MCMC sample. Following
+# {cite:t}`ab-gelman2013bayesian`, we locate the posterior mode and inverse
+# curvature with exact analytic gradients and run four independent
+# Laplace-calibrated random-walk Metropolis-Hastings chains, caching 1,000
+# post-warmup draws per chain to NetCDF. Setting `WAGER_REFIT=1` re-runs the
+# sampler from scratch.
 
 # %%
 import os
@@ -73,34 +77,54 @@ import wager
 N_CONTROL, K_CONTROL = 5_000, 210
 N_VARIANT, K_VARIANT = 5_000, 252
 HISTORICAL_LOG_MARGINS = np.random.default_rng(107).normal(np.log(145.0), 0.38, size=24)
-PAST_OPS_COSTS_K = np.array([15.4, 21.8, 24.5, 17.9, 28.2, 19.6, 23.1, 16.5])
-
-CACHE_PATH = (
-    Path("docs/tutorials/data/ab_rollout_posterior.nc")
-    if Path("docs/tutorials").is_dir()
-    else Path("data/ab_rollout_posterior.nc")
+PAST_LOG_OPS_K = np.log(np.array([15.4, 21.8, 24.5, 17.9, 28.2, 19.6, 23.1, 16.5]))
+OPS_LOG_SD = 0.22
+PRIOR_MEANS = np.array(
+    [float(logit(0.044)), 0.0, np.log(140.0), np.log(0.35), np.log(20.0)]
 )
+PRIOR_SDS = np.array([0.5, 0.25, 0.35, 0.35, 0.35])
 
 
-def _log_posterior(theta: np.ndarray) -> float:
+def _resolve_cache_path(filename: str) -> Path:
+    if "__file__" in globals():
+        return Path(__file__).resolve().parent / "data" / filename
+    for base in (Path("docs/tutorials"), Path("tutorials"), Path(".")):
+        if (base / "data" / filename).exists():
+            return base / "data" / filename
+    return Path("data") / filename
+
+
+CACHE_PATH = _resolve_cache_path("ab_rollout_posterior.nc")
+
+
+def _neg_log_posterior_and_grad(theta: np.ndarray) -> tuple[float, np.ndarray]:
     alpha, tau, mu_m, log_sig_m, mu_ops = theta
-    if abs(alpha) > 15.0 or abs(tau) > 10.0 or abs(log_sig_m) > 5.0 or mu_ops < 0.0:
-        return -np.inf
+    p_c, p_v = expit(alpha), expit(alpha + tau)
     ll_c = K_CONTROL * alpha - N_CONTROL * np.logaddexp(0.0, alpha)
     ll_v = K_VARIANT * (alpha + tau) - N_VARIANT * np.logaddexp(0.0, alpha + tau)
-    sig_m = np.exp(log_sig_m)
+
+    res_m = HISTORICAL_LOG_MARGINS - mu_m
+    inv_var_m = np.exp(-2.0 * log_sig_m)
     ll_m = -len(HISTORICAL_LOG_MARGINS) * log_sig_m - 0.5 * float(
-        np.sum(((HISTORICAL_LOG_MARGINS - mu_m) / sig_m) ** 2)
+        np.sum(res_m**2) * inv_var_m
     )
-    ll_ops = -0.5 * float(np.sum(((PAST_OPS_COSTS_K - mu_ops) / 5.0) ** 2))
-    lp = (
-        -0.5 * ((alpha - float(logit(0.044))) / 0.5) ** 2
-        - 0.5 * (tau / 0.25) ** 2
-        - 0.5 * ((mu_m - np.log(140.0)) / 0.35) ** 2
-        - 0.5 * ((log_sig_m - np.log(0.35)) / 0.35) ** 2
-        - 0.5 * ((mu_ops - 20.0) / 8.0) ** 2
+
+    res_ops = PAST_LOG_OPS_K - mu_ops
+    inv_var_ops = 1.0 / OPS_LOG_SD**2
+    ll_ops = -0.5 * float(np.sum(res_ops**2) * inv_var_ops)
+
+    diff_p = theta - PRIOR_MEANS
+    lp = -0.5 * float(np.sum((diff_p / PRIOR_SDS) ** 2))
+    grad_ll = np.array(
+        [
+            (K_CONTROL - N_CONTROL * p_c) + (K_VARIANT - N_VARIANT * p_v),
+            K_VARIANT - N_VARIANT * p_v,
+            float(np.sum(res_m)) * inv_var_m,
+            -len(HISTORICAL_LOG_MARGINS) + float(np.sum(res_m**2)) * inv_var_m,
+            float(np.sum(res_ops)) * inv_var_ops,
+        ]
     )
-    return float(ll_c + ll_v + ll_m + ll_ops + lp)
+    return -float(ll_c + ll_v + ll_m + ll_ops + lp), -(grad_ll - diff_p / PRIOR_SDS**2)
 
 
 def fit_pilot_model(
@@ -110,39 +134,27 @@ def fit_pilot_model(
     thin: int = 5,
     seed: int = 2026,
 ) -> xr.Dataset:
-    init = np.array([float(logit(0.044)), 0.15, np.log(145.0), np.log(0.35), 20.0])
-    mode = minimize(lambda x: -_log_posterior(x), init, method="BFGS").x
+    init = np.array(
+        [float(logit(0.044)), 0.15, np.log(145.0), np.log(0.35), np.log(20.0)]
+    )
+    opt = minimize(_neg_log_posterior_and_grad, init, method="BFGS", jac=True)
+    assert opt.success, f"MAP optimisation failed: {opt.message}"
 
-    dim, eps = len(init), 1e-4
-    eye = np.eye(dim) * eps
-    hess = np.zeros((dim, dim), dtype=np.float64)
-    f0 = _log_posterior(mode)
-    for i in range(dim):
-        hess[i, i] = (
-            _log_posterior(mode + eye[i]) - 2.0 * f0 + _log_posterior(mode - eye[i])
-        ) / eps**2
-        for j in range(i + 1, dim):
-            hess[i, j] = hess[j, i] = (
-                _log_posterior(mode + eye[i] + eye[j])
-                - _log_posterior(mode + eye[i] - eye[j])
-                - _log_posterior(mode - eye[i] + eye[j])
-                + _log_posterior(mode - eye[i] - eye[j])
-            ) / (4.0 * eps**2)
-
-    cov = np.linalg.inv(-hess)
-    chol = np.linalg.cholesky(0.5 * (cov + cov.T)) * (2.38 / np.sqrt(dim))
+    dim = len(init)
+    cov = 0.5 * (opt.hess_inv + opt.hess_inv.T)
+    chol = np.linalg.cholesky(cov) * (2.38 / np.sqrt(dim))
 
     rng = np.random.default_rng(seed)
     samples = np.empty((n_chains, n_draws, dim), dtype=np.float64)
     accepted = 0
     for c in range(n_chains):
-        curr = mode + rng.normal(size=dim) @ chol.T
-        curr_lp = _log_posterior(curr)
+        curr = opt.x + rng.normal(size=dim) @ chol.T
+        curr_nlp, _ = _neg_log_posterior_and_grad(curr)
         for step in range(n_warmup + n_draws * thin):
             prop = curr + rng.normal(size=dim) @ chol.T
-            prop_lp = _log_posterior(prop)
-            if np.log(rng.random()) < prop_lp - curr_lp:
-                curr, curr_lp = prop, prop_lp
+            prop_nlp, _ = _neg_log_posterior_and_grad(prop)
+            if np.log(rng.random()) < curr_nlp - prop_nlp:
+                curr, curr_nlp = prop, prop_nlp
                 if step >= n_warmup:
                     accepted += 1
             if step >= n_warmup and (step - n_warmup) % thin == 0:
@@ -151,13 +163,14 @@ def fit_pilot_model(
     p_control = expit(samples[:, :, 0])
     p_variant = expit(samples[:, :, 0] + samples[:, :, 1])
     margin = np.exp(samples[:, :, 2] + 0.5 * np.exp(2.0 * samples[:, :, 3]))
+    ops_cost = np.exp(rng.normal(samples[:, :, 4], OPS_LOG_SD))
     return xr.Dataset(
         {
             "p_control": (("chain", "draw"), p_control),
             "p_variant": (("chain", "draw"), p_variant),
             "lift": (("chain", "draw"), p_variant - p_control),
             "margin": (("chain", "draw"), margin),
-            "ops_cost": (("chain", "draw"), samples[:, :, 4]),
+            "ops_cost": (("chain", "draw"), ops_cost),
         },
         coords={
             "chain": np.arange(n_chains, dtype=np.int32),
@@ -181,24 +194,28 @@ def _fmt_gbp_k(val: float) -> str:
     return f"-£{abs(val):.2f}k" if round(val, 2) < 0 else f"£{abs(val):.2f}k"
 
 
+def _glue(**values: float | str) -> None:
+    for key, val in values.items():
+        glue(key, val, display=False)
+
+
 p_pool = (K_CONTROL + K_VARIANT) / (N_CONTROL + N_VARIANT)
 se_pool = float(np.sqrt(p_pool * (1.0 - p_pool) * (1.0 / N_CONTROL + 1.0 / N_VARIANT)))
 raw_lift = K_VARIANT / N_VARIANT - K_CONTROL / N_CONTROL
 z_stat = raw_lift / se_pool
 
-for key, val in {
-    "ab_raw_lift_pp": 100.0 * raw_lift,
-    "ab_z_stat": z_stat,
-    "ab_p_value": float(2.0 * norm.sf(abs(z_stat))),
-    "ab_accept_pct": 100.0 * float(posterior.attrs["acceptance_rate"]),
-    "ab_lift_mean_pp": 100.0 * float(posterior["lift"].mean()),
-    "ab_lift_sd_pp": 100.0 * float(posterior["lift"].std()),
-    "ab_margin_mean": float(posterior["margin"].mean()),
-    "ab_margin_sd": float(posterior["margin"].std()),
-    "ab_ops_mean": float(posterior["ops_cost"].mean()),
-    "ab_ops_sd": float(posterior["ops_cost"].std()),
-}.items():
-    glue(key, val, display=False)
+_glue(
+    ab_raw_lift_pp=100.0 * raw_lift,
+    ab_z_stat=z_stat,
+    ab_p_value=float(2.0 * norm.sf(abs(z_stat))),
+    ab_accept_pct=100.0 * float(posterior.attrs["acceptance_rate"]),
+    ab_lift_mean_pp=100.0 * float(posterior["lift"].mean()),
+    ab_lift_sd_pp=100.0 * float(posterior["lift"].std()),
+    ab_margin_mean=float(posterior["margin"].mean()),
+    ab_margin_sd=float(posterior["margin"].std()),
+    ab_ops_mean=float(posterior["ops_cost"].mean()),
+    ab_ops_sd=float(posterior["ops_cost"].std()),
+)
 
 # %% [markdown]
 # A standard two-proportion $z$-test on the raw pilot lift of
@@ -212,9 +229,9 @@ for key, val in {
 # percentage points with standard deviation {glue:text}`ab_lift_sd_pp:.2f`
 # percentage points. Net contribution margin averages
 # £{glue:text}`ab_margin_mean:.2f` with standard deviation
-# £{glue:text}`ab_margin_sd:.2f`, and quarterly post-launch operations cost
-# averages £{glue:text}`ab_ops_mean:.2f`k with standard deviation
-# £{glue:text}`ab_ops_sd:.2f`k.
+# £{glue:text}`ab_margin_sd:.2f`, and the posterior-predictive quarterly
+# operations cost for this release averages £{glue:text}`ab_ops_mean:.2f`k with
+# standard deviation £{glue:text}`ab_ops_sd:.2f`k.
 #
 # ## Framing the rollout decision
 #
@@ -268,23 +285,20 @@ ev_result = rollout.solve(wager.ExpectedValue())
 ev_result
 
 # %% tags=["remove-input"]
-ev_gap = float(-ev_result.table["diff"].sel(action="staged_60pct"))
-ev_gap_se = float(ev_result.table["diff_se"].sel(action="staged_60pct"))
-
-for key, val in {
-    "ab_ev_full": float(ev_result.table["score"].sel(action="full_rollout")),
-    "ab_ev_full_se": float(ev_result.table["mc_se"].sel(action="full_rollout")),
-    "ab_ev_full_ess": float(ev_result.table["ess"].sel(action="full_rollout")),
-    "ab_ev_full_pbest": 100.0
-    * float(ev_result.table["prob_best"].sel(action="full_rollout")),
-    "ab_ev_full_regret": float(
-        ev_result.table["expected_regret"].sel(action="full_rollout")
-    ),
-    "ab_ev_gap_staged": ev_gap,
-    "ab_ev_gap_staged_se": ev_gap_se,
-    "ab_ev_gap_z": ev_gap / ev_gap_se,
-}.items():
-    glue(key, val, display=False)
+assert ev_result.best_action == "full_rollout"
+ev_t = ev_result.table
+ev_gap = float(-ev_t["diff"].sel(action="staged_60pct"))
+ev_gap_se = float(ev_t["diff_se"].sel(action="staged_60pct"))
+_glue(
+    ab_ev_full=ev_result.best_score,
+    ab_ev_full_se=float(ev_t["mc_se"].sel(action="full_rollout")),
+    ab_ev_full_ess=float(ev_t["ess"].sel(action="full_rollout")),
+    ab_ev_full_pbest=100.0 * float(ev_t["prob_best"].sel(action="full_rollout")),
+    ab_ev_full_regret=float(ev_t["expected_regret"].sel(action="full_rollout")),
+    ab_ev_gap_staged=ev_gap,
+    ab_ev_gap_staged_se=ev_gap_se,
+    ab_ev_gap_z=ev_gap / ev_gap_se,
+)
 
 # %% [markdown]
 # Under risk-neutral `ExpectedValue()`, `full_rollout` maximises expected
@@ -304,7 +318,7 @@ for key, val in {
 #
 # Decision-makers rarely evaluate a revenue-critical checkout migration on
 # expected value alone. Comparing `ExpectedValue()` side by side against the
-# exponential certainty equivalent `CARA.from_risk_tolerance(tolerance=125.0)`
+# exponential certainty equivalent `CARA.from_risk_tolerance(tolerance=200.0)`
 # of {cite:t}`ab-pratt1964risk`, a convex `MeanCVaR(alpha=0.05, risk_weight=0.35)`
 # blend, and lower-tail `CVaR(alpha=0.05)` following
 # {cite:t}`ab-rockafellar2000cvar` reveals how sensitive the rollout choice is
@@ -314,7 +328,7 @@ for key, val in {
 comparison = rollout.compare(
     [
         wager.ExpectedValue(),
-        wager.CARA.from_risk_tolerance(tolerance=125.0),
+        wager.CARA.from_risk_tolerance(tolerance=200.0),
         wager.MeanCVaR(alpha=0.05, risk_weight=0.35),
         wager.CVaR(alpha=0.05),
     ]
@@ -322,51 +336,48 @@ comparison = rollout.compare(
 comparison
 
 # %% tags=["remove-input"]
-cara_best = str(comparison.winners["cara(0.008)"])
-mcvar_best = str(comparison.winners["mean_cvar(0.05, w=0.35)"])
-
-for key, val in {
-    "ab_cara_best": cara_best,
-    "ab_cara_score": float(
-        comparison.table["score"].sel(criterion="cara(0.008)", action=cara_best)
+assert comparison.winners == {
+    "expected_value": "full_rollout",
+    "cara(0.005)": "staged_60pct",
+    "mean_cvar(0.05, w=0.35)": "web_canary",
+    "cvar(0.05)": "keep_control",
+}
+cs = comparison.table["score"]
+_glue(
+    ab_cara_score=float(cs.sel(criterion="cara(0.005)", action="staged_60pct")),
+    ab_mcvar_score=float(
+        cs.sel(criterion="mean_cvar(0.05, w=0.35)", action="web_canary")
     ),
-    "ab_mcvar_best": mcvar_best,
-    "ab_mcvar_score": float(
-        comparison.table["score"].sel(
-            criterion="mean_cvar(0.05, w=0.35)", action=mcvar_best
-        )
-    ),
-    "ab_cvar_best": str(comparison.winners["cvar(0.05)"]),
-    "ab_cvar_full_loss": -float(
-        comparison.table["score"].sel(criterion="cvar(0.05)", action="full_rollout")
-    ),
-    "ab_cvar_canary_loss": -float(
-        comparison.table["score"].sel(criterion="cvar(0.05)", action="web_canary")
-    ),
-}.items():
-    glue(key, val, display=False)
+    ab_cvar_full_loss=-float(cs.sel(criterion="cvar(0.05)", action="full_rollout")),
+    ab_cvar_canary_loss=-float(cs.sel(criterion="cvar(0.05)", action="web_canary")),
+)
 
 # %% [markdown]
 # Every criterion selects a different action as aversion to adverse outcomes
 # intensifies. Risk-neutral `ExpectedValue()` picks `full_rollout`, moderate
-# utility curvature under `CARA(0.008)` steps back to {glue:text}`ab_cara_best`
-# with a certainty equivalent of £{glue:text}`ab_cara_score:.2f`k,
-# `MeanCVaR(0.05, w=0.35)` steps further back to {glue:text}`ab_mcvar_best` at
+# utility curvature under `CARA(0.005)` steps back to `staged_60pct` with a
+# certainty equivalent of £{glue:text}`ab_cara_score:.2f`k,
+# `MeanCVaR(0.05, w=0.35)` steps further back to `web_canary` at
 # £{glue:text}`ab_mcvar_score:.2f`k, and pure `CVaR(0.05)` chooses
-# {glue:text}`ab_cvar_best` to avoid a worst-5% tail loss averaging
+# `keep_control` to avoid a worst-5% tail loss averaging
 # £{glue:text}`ab_cvar_full_loss:.1f`k under `full_rollout` and
 # £{glue:text}`ab_cvar_canary_loss:.1f`k under `web_canary`.
 #
 # Even teams that prefer maximising expected payoff frequently enforce an
-# explicit release constraint on downside probability. Suppose product
-# leadership requires every shipped rollout to achieve at least an 85% posterior
-# probability of breaking even over the quarter, expressed in `wager` as
+# explicit release constraint on downside probability. Evaluating
+# `ThresholdProbability(threshold=0.0)` directly gives each action's posterior
+# probability of breaking even over the quarter. Suppose product leadership
+# requires every shipped rollout to achieve at least an 85% break-even
+# probability, expressed in `wager` as
 # `Constraint(ThresholdProbability(threshold=0.0), lower=0.85)`. Passing that
 # constraint to `Decision.solve` excludes infeasible actions while reporting
 # their full diagnostics alongside the feasible winner.
 
 # %%
 breakeven_prob = rollout.solve(wager.ThresholdProbability(threshold=0.0))
+breakeven_prob
+
+# %%
 breakeven_constraint = wager.Constraint(
     wager.ThresholdProbability(threshold=0.0),
     lower=0.85,
@@ -378,28 +389,23 @@ constrained_ev = rollout.solve(
 constrained_ev
 
 # %% tags=["remove-input"]
-con_best = str(constrained_ev.best_action)
-
-for key, val in {
-    "ab_p_be_canary": 100.0
-    * float(breakeven_prob.table["score"].sel(action="web_canary")),
-    "ab_p_be_staged": 100.0
-    * float(breakeven_prob.table["score"].sel(action="staged_60pct")),
-    "ab_p_be_full": 100.0
-    * float(breakeven_prob.table["score"].sel(action="full_rollout")),
-    "ab_con_best": con_best,
-    "ab_con_score": float(constrained_ev.best_score),
-    "ab_con_se": float(constrained_ev.table["mc_se"].sel(action=con_best)),
-    "ab_con_cost": float(constrained_ev.table["diff"].sel(action="full_rollout")),
-}.items():
-    glue(key, val, display=False)
+assert constrained_ev.best_action == "web_canary"
+be = breakeven_prob.table["score"]
+_glue(
+    ab_p_be_canary=100.0 * float(be.sel(action="web_canary")),
+    ab_p_be_staged=100.0 * float(be.sel(action="staged_60pct")),
+    ab_p_be_full=100.0 * float(be.sel(action="full_rollout")),
+    ab_con_score=constrained_ev.best_score,
+    ab_con_se=float(constrained_ev.table["mc_se"].sel(action="web_canary")),
+    ab_con_cost=float(constrained_ev.table["diff"].sel(action="full_rollout")),
+)
 
 # %% [markdown]
 # Only `keep_control` at 100% and `web_canary` at
 # {glue:text}`ab_p_be_canary:.1f`% clear the 85% break-even threshold, whereas
 # `staged_60pct` reaches {glue:text}`ab_p_be_staged:.1f`% and `full_rollout`
 # reaches {glue:text}`ab_p_be_full:.1f`%. Under the constraint, the risk-neutral
-# choice shifts to {glue:text}`ab_con_best` with an expected quarterly payoff of
+# choice shifts to `web_canary` with an expected quarterly payoff of
 # £{glue:text}`ab_con_score:.2f`k ± £{glue:text}`ab_con_se:.2f`k. The `diff`
 # column quantifies the price of that risk discipline directly: satisfying the
 # 85% break-even bound forfeits £{glue:text}`ab_con_cost:.2f`k in expected
@@ -424,13 +430,12 @@ evpi_risk = rollout.evpi(wager.MeanCVaR(alpha=0.05, risk_weight=0.35))
 evpi_risk
 
 # %% tags=["remove-input"]
-for key, val in {
-    "ab_evpi_ev": float(evpi_ev.value),
-    "ab_evpi_ev_se": float(evpi_ev.mc_se),
-    "ab_evpi_risk": float(evpi_risk.value),
-    "ab_evpi_risk_se": float(evpi_risk.mc_se),
-}.items():
-    glue(key, val, display=False)
+_glue(
+    ab_evpi_ev=evpi_ev.value,
+    ab_evpi_ev_se=evpi_ev.mc_se,
+    ab_evpi_risk=evpi_risk.value,
+    ab_evpi_risk_se=evpi_risk.mc_se,
+)
 
 # %% [markdown]
 # Eliminating all uncertainty before choosing a rollout level is worth
@@ -452,20 +457,22 @@ evppi_conversion
 
 # %%
 evppi_margin = rollout.evppi("margin")
-evppi_ops = rollout.evppi("ops_cost")
 evppi_margin
 
+# %%
+evppi_ops = rollout.evppi("ops_cost")
+evppi_ops
+
 # %% tags=["remove-input"]
-for key, val in {
-    "ab_evppi_conv": float(evppi_conversion.value),
-    "ab_evppi_conv_se": float(evppi_conversion.mc_se),
-    "ab_evppi_conv_share": 100.0 * float(evppi_conversion.value) / float(evpi_ev.value),
-    "ab_evppi_margin_str": _fmt_gbp_k(float(evppi_margin.value)),
-    "ab_evppi_margin_se": float(evppi_margin.mc_se),
-    "ab_evppi_ops_str": _fmt_gbp_k(float(evppi_ops.value)),
-    "ab_evppi_ops_se": float(evppi_ops.mc_se),
-}.items():
-    glue(key, val, display=False)
+_glue(
+    ab_evppi_conv=evppi_conversion.value,
+    ab_evppi_conv_se=evppi_conversion.mc_se,
+    ab_evppi_conv_share=100.0 * evppi_conversion.value / evpi_ev.value,
+    ab_evppi_margin_str=_fmt_gbp_k(evppi_margin.value),
+    ab_evppi_margin_se=evppi_margin.mc_se,
+    ab_evppi_ops_str=_fmt_gbp_k(evppi_ops.value),
+    ab_evppi_ops_se=evppi_ops.mc_se,
+)
 
 # %% [markdown]
 # Resolving uncertainty in `p_control` and `p_variant` alone is worth
@@ -482,12 +489,12 @@ for key, val in {
 # knowledge. Using regression-based Expected Value of Sample Information, or
 # EVSI, following {cite:t}`ab-strong2015estimating`, we simulate additional
 # 50/50 checkout traffic at 5,000 visitors per group per week conditional on
-# each posterior draw. Holding the experiment open costs £4.5k per week in
-# delayed rollout payoff and engineering maintenance, matching the profit-based
-# experiment-sizing trade-off analysed by {cite:t}`ab-feit2019test`. Passing
-# `cost=` to `Decision.evsi` reports Expected Net Benefit of Sampling, or ENBS,
-# defined as $\text{EVSI} - \text{cost}$, for one-week, two-week, and four-week
-# extensions.
+# each posterior draw. We value a full post-extension 13-week rollout quarter
+# delayed by the testing window, where holding the experiment open costs £4.5k
+# per week in delayed launch opportunity cost and engineering maintenance, in
+# the spirit of {cite:t}`ab-feit2019test`. Passing `cost=` to `Decision.evsi`
+# reports Expected Net Benefit of Sampling, or ENBS, defined as
+# $\text{EVSI} - \text{cost}$, for one-week, two-week, and four-week extensions.
 
 # %%
 WEEKLY_COST_K = 4.5
@@ -527,18 +534,14 @@ ext_4w = rollout.evsi(
 ext_4w
 
 # %% tags=["remove-input"]
-for key, val in {
-    "ab_evsi_1w": float(ext_1w.value),
-    "ab_evsi_1w_se": float(ext_1w.mc_se),
-    "ab_enbs_1w_str": _fmt_gbp_k(float(ext_1w.net_benefit or 0.0)),
-    "ab_evsi_2w": float(ext_2w.value),
-    "ab_evsi_2w_se": float(ext_2w.mc_se),
-    "ab_enbs_2w_str": _fmt_gbp_k(float(ext_2w.net_benefit or 0.0)),
-    "ab_evsi_4w": float(ext_4w.value),
-    "ab_evsi_4w_se": float(ext_4w.mc_se),
-    "ab_enbs_4w_str": _fmt_gbp_k(float(ext_4w.net_benefit or 0.0)),
-}.items():
-    glue(key, val, display=False)
+for tag, res in (("1w", ext_1w), ("2w", ext_2w), ("4w", ext_4w)):
+    _glue(
+        **{
+            f"ab_evsi_{tag}": res.value,
+            f"ab_evsi_{tag}_se": res.mc_se,
+            f"ab_enbs_{tag}_str": _fmt_gbp_k(res.net_benefit or 0.0),
+        }
+    )
 
 # %% [markdown]
 # Extending the pilot by one week of 5,000 additional visitors per group yields
