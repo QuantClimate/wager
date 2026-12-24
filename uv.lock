@@ -3235,7 +3235,7 @@ docs = [
     { name = "jupytext", specifier = ">=1.16" },
     { name = "matplotlib", specifier = ">=3.9" },
     { name = "myst-nb", specifier = ">=1.2" },
-    { name = "pymc", specifier = ">=5.20" },
+    { name = "pymc", specifier = ">=6.0" },
     { name = "shibuya", specifier = ">=2024.10" },
     { name = "sphinx", specifier = ">=8.1" },
     { name = "sphinx-codeautolink", specifier = ">=0.15" },

@@ -53,21 +53,22 @@ for _logger in ("pymc", "pytensor", "matplotlib.font_manager"):
 # pounds from 8 prior billing migrations.
 #
 # We specify the joint model declaratively in PyMC. Control log-odds $\alpha$
-# is centred at 4.4%, while treatment lift $\tau \sim \mathcal{N}(0, 0.25^2)$
-# carries a zero-centred sceptical prior reflecting historical experience that
-# most checkout edits yield modest relative effects. Deterministic nodes
-# `p_control`, `p_variant`, and `lift` feed Binomial likelihoods for the pilot
-# counts. Cohort margin follows a log-normal likelihood whose posterior mean
-# $\exp(\mu_m + \tfrac{1}{2}\sigma_m^2)$ defines expected revenue per converted
-# subscriber `margin`. For post-launch operations, we estimate log-location
-# $\mu_{\text{ops}}$ from the 8 past migrations with known dispersion
-# $\sigma_{\text{ops}} = 0.22$ and place the single-migration predictive draw
-# `ops_cost` directly inside the model so release-level variability enters the
-# posterior natively. The model block always executes, while `pm.sample` is
-# cached to NetCDF and re-runs whenever `WAGER_REFIT=1` is set. Ingesting via
-# `wager.Belief.from_datatree` preserves the `("chain", "draw")` sampling
-# structure needed for chain-aware diagnostics following
-# {cite:t}`ab-vehtari2021rank`.
+# is centred at 4.4%, while log-odds treatment effect
+# $\tau \sim \mathcal{N}(0, 0.25^2)$ carries a zero-centred sceptical prior
+# reflecting historical experience that most checkout edits yield modest
+# relative effects. Deterministic nodes `p_control` and `p_variant` feed
+# Binomial likelihoods for the pilot counts, while `lift` tracks the
+# probability-scale difference. Cohort margin follows a log-normal likelihood
+# whose posterior mean $\exp(\mu_m + \tfrac{1}{2}\sigma_m^2)$ defines expected
+# revenue per converted subscriber `margin`. For post-launch operations, we
+# estimate log-location $\mu_{\text{ops}}$ from the 8 past migrations with
+# known dispersion $\sigma_{\text{ops}} = 0.22$ and place the single-migration
+# predictive draw `ops_cost` directly inside the model so release-level
+# variability enters the posterior natively. The model block always executes,
+# while `pm.sample` is cached to NetCDF and re-runs whenever `WAGER_REFIT=1`
+# is set. Ingesting via `wager.Belief.from_datatree` preserves the
+# `("chain", "draw")` sampling structure needed for chain-aware diagnostics
+# following {cite:t}`ab-vehtari2021rank`.
 
 # %%
 import os
@@ -373,9 +374,14 @@ plt.show()
 # Forfeiting £{glue:text}`ab_con_cost:.2f`k to honour the break-even standard
 # raises the second question: how many additional weeks of testing are worth
 # paying for before launching. Following {cite:t}`ab-raiffa1961applied`,
-# `Decision.evpi` sets an upper bound on resolving all remaining uncertainty,
-# and cross-fitted `Decision.evppi` following {cite:t}`ab-strong2014estimating`
-# verifies which parameters actually drive that value.
+# `Decision.evpi`, `Decision.evppi`, and `Decision.evsi` value additional data
+# under the unconstrained `ExpectedValue` rule relative to the
+# £{glue:text}`ab_ev_full:.2f`k baseline, keeping the immediate-launch
+# break-even constraint separate from the post-extension expected-payoff
+# valuation. `Decision.evpi` sets an upper bound on resolving all remaining
+# uncertainty, and cross-fitted `Decision.evppi` following
+# {cite:t}`ab-strong2014estimating` verifies which parameters actually drive
+# that value.
 
 # %%
 evpi = rollout.evpi()
@@ -496,7 +502,7 @@ ax_val.axhline(evppi_conversion.value, color="muted", linestyle=":", lw=1.3)
 ax_val.text(
     1.0,
     evppi_conversion.value + 0.45,
-    f"Conversion EVPPI (£{evppi_conversion.value:.1f}k)",
+    f"Conversion EVPPI (£{evppi_conversion.value:.2f}k)",
     color="muted",
     fontsize=8.5,
     ha="left",
