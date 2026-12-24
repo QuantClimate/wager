@@ -20,7 +20,7 @@ A decision analysis in `wager` flows through three immutable components. A `Beli
 
 - [Risk-Aware Decisions with wager](tutorials/quickstart.py) — end-to-end payoff, positive-loss, EVPI, and custom criteria walkthrough
 - [Value of Information Analysis](tutorials/voi.py) — risk-aware EVPI, cross-fitted EVPPI, and EVSI / ENBS study valuation
-- [A/B Feature Rollout and Experiment Sizing](tutorials/ab_rollout.py) — Bayesian A/B rollout under risk criteria, feasibility constraints, and EVSI experiment sizing
+- [A/B Feature Rollout and Experiment Sizing](tutorials/ab_rollout.py) — PyMC checkout conversion model, break-even constrained rollout, and EVSI test-duration sizing
 - [API Reference](reference/index.md) — complete public API documentation
 
 ```{toctree}
