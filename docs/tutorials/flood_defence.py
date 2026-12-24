@@ -438,12 +438,16 @@ plt.show()
 # ## Pre-construction monitoring valuation
 #
 # Before pouring concrete, the port authority can commission regional
-# storm-surge research to narrow uncertainty. Following
-# {cite:t}`flood-raiffa1961applied`, `Decision.evpi` establishes the monetary
-# ceiling for complete foresight. Because EVPI bundles irreducible future
-# storm-surge randomness with reducible parameter uncertainty, we next isolate
-# which belief parameters govern the choice of seawall height using
-# cross-fitted EVPPI following {cite:t}`flood-strong2014estimating` across
+# storm-surge research to narrow uncertainty. Here `evpi`, `evppi`, and `evsi`
+# evaluate the unconstrained expected-loss decision against the
+# {glue:text}`flood_ev_best:.1f` m baseline of
+# AUD {glue:text}`flood_ev_best_score:.2f`m, leaving the statutory 5% ceiling
+# as a separate feasibility check. Following {cite:t}`flood-raiffa1961applied`,
+# `Decision.evpi` establishes the monetary ceiling for complete foresight.
+# Because EVPI bundles irreducible future storm-surge randomness with reducible
+# parameter uncertainty, we next isolate which belief parameters govern the
+# choice of seawall height using cross-fitted EVPPI following
+# {cite:t}`flood-strong2014estimating` across
 # `["location", "scale", "shape"]`, `"shape"` alone, and `"damage_cost"`.
 
 # %%
