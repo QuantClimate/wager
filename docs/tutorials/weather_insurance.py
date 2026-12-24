@@ -12,87 +12,98 @@
 #     name: python3
 # ---
 
+# %% tags=["remove-cell"]
+import logging
+import warnings
+
+warnings.filterwarnings("ignore", module="pytensor")
+for _name in ("pytensor", "matplotlib.font_manager"):
+    logging.getLogger(_name).setLevel(logging.ERROR)
+
+import pymc as _pymc
+
+logging.getLogger(_pymc.__name__).setLevel(logging.ERROR)
+
 # %% [markdown]
 # # Parametric Frost Protection and Weather Insurance
 #
 # Perennial fruit growers face acute, asymmetric weather risk during the
-# late-spring blossom window. Most seasons pass with little freezing damage, yet
-# a single clear radiative-frost night after budburst can destroy most of a
-# harvest and threaten farm solvency. Choosing between carrying the risk,
-# purchasing a parametric weather-index contract, leasing active frost-protection
-# equipment, or combining both depends jointly on climate uncertainty, local
-# basis risk, risk aversion, and lender solvency covenants.
+# late-spring blossom window. A single radiative-frost night after budburst can
+# destroy most of a harvest, while regional weather stations used to settle
+# parametric index contracts often sit warmer than valley-floor orchards where
+# cold air pools overnight, creating basis risk precisely when protection
+# matters most.
 #
-# This case study builds a complete Bayesian decision analysis for a 40-hectare
-# commercial apple orchard in Central England. We fit a Bayesian Student-$t$
-# trend model to 45 observed seasons of daily minimum temperature records from
-# the UK Met Office Hadley Centre Central England Temperature series, known as
-# HadCET and documented by {cite:t}`weather-parker2005uncertainties`. We then
-# pass the resulting four-chain Markov chain Monte Carlo posterior-predictive
-# draws into `wager` to compare four protection actions under risk-neutral and
-# risk-averse criteria, impose a break-even solvency constraint, and value
-# pre-season frost forecasts using EVPI, EVPPI, EVSI, and ENBS.
+# This case study answers one operational question for a 40-hectare Central
+# England apple orchard: which frost protection action best balances seasonal
+# expected profit against worst-5% frost-year cashflow, and whether a
+# pre-season frost outlook is worth its fee to guide active wind-machine
+# leasing. We fit a Bayesian Student-$t$ warming-trend model in PyMC to 45
+# seasons of daily minimum temperatures from the UK Met Office Hadley Centre
+# Central England Temperature series, known as HadCET and documented by
+# {cite:t}`weather-parker2005uncertainties`. Passing the four-chain NUTS
+# posterior-predictive draws into `wager`, we select a protection plan under
+# `MeanCVaR` and value pre-season forecasts on the operational wind-machine
+# choice via EVPPI, EVSI, and ENBS.
 
 # %%
 import os
 from pathlib import Path
 
+import matplotlib.pyplot as plt
 import numpy as np
+import pymc as pm
 import xarray as xr
 from myst_nb import glue
-from scipy import optimize, stats
+from qc_core import plotting
+from scipy import stats
 
 import wager
+
+plotting.use_ledger_style()
+PALETTE = plotting.palette()
 
 # %% [markdown]
 # ## Observed climate record and Bayesian frost model
 #
 # Across the mid-April to May full-bloom and post-bloom fruit-set window,
 # controlled-chamber critical temperatures for apple blossoms begin near
-# $-2.2\,^\circ\text{C}$, while post-bloom fruitlets and field safety margins
-# for radiative frost raise practical injury thresholds closer to
-# $-1.5\,^\circ\text{C}$, as documented by {cite:t}`weather-snyder2005frost`.
-# The record below gives the observed seasonal minimum daily temperature in
-# degrees Celsius between 15 April and 31 May for each year from 1981 to 2025,
-# extracted from the official HadCET daily minimum series
-# `mintemp_daily_totals.txt`. Across those 45 complete seasons, late-spring
-# minima range from $-2.2\,^\circ\text{C}$ in 1997 and $-2.1\,^\circ\text{C}$ in
-# 1995 up to $+3.8\,^\circ\text{C}$ in 2006 and 2007, with 21 seasons dropping
-# below freezing.
+# $-2.2\,^\circ\text{C}$, while post-bloom fruitlets and radiative-frost field
+# safety margins raise practical injury thresholds closer to
+# $-1.5\,^\circ\text{C}$, as documented in Table 4.7 of
+# {cite:t}`weather-snyder2005frost`. The series below gives the observed
+# seasonal minimum daily temperature between 15 April and 31 May from 1981 to
+# 2025 from the official HadCET file `mintemp_daily_totals.txt`, ranging from
+# $-2.2\,^\circ\text{C}$ in 1997 to $+3.8\,^\circ\text{C}$ in 2006 and 2007,
+# with 21 seasons dropping below freezing.
 #
-# To forecast the 2026 blossom window while accounting for gradual warming and
-# severe cold outbreaks, we model each seasonal minimum $y_t$ with a Student-$t$
-# linear trend over decades centred at 2003, $x_t = (\text{year}_t - 2003) / 10$,
+# To project 2026 under gradual warming and heavy cold outbreaks, we model each
+# seasonal minimum $y_t$ with a Student-$t$ trend over decades centred at 2003,
+# $x_t = (\text{year}_t - 2003) / 10$,
 #
 # $$
-# y_t \sim \text{Student-}t\bigl(\nu,\; \alpha + \beta x_t,\; \sigma\bigr).
+# y_t \sim \text{Student-}t\bigl(\nu,\; \alpha + \beta x_t,\; \sigma\bigr),
 # $$
 #
-# Weakly informative priors place $\alpha \sim \mathcal{N}(0, 3^2)$,
-# $\beta \sim \mathcal{N}(0, 1^2)$, $\sigma \sim \text{HalfNormal}(2)$, and a
-# Gamma prior on $\nu - 2$ with shape $2$ and scale $6$, equivalently rate
-# $1/6$, ensuring finite variance while permitting heavy cold tails. Inference
-# runs four random-walk Metropolis-Hastings chains initialised near the maximum
-# a posteriori estimate. Each chain adapts its proposal covariance during 2,000
-# warmup steps, then fixes that covariance for 5,000 post-warmup transitions
-# thinned by 5 to retain 1,000 draws per chain.
-#
-# Conditional on each posterior draw, we simulate three season-level quantities
-# for 2026: `station_temp` from the posterior-predictive Student-$t$
-# distribution at $x_{2026} = 2.3$ for the regional HadCET index; `basis_error`
-# from $\mathcal{N}(-0.6, 0.70^2)\,^\circ\text{C}$ for nocturnal cold-air
-# pooling in the valley-floor orchard, introducing basis risk of the kind
-# analysed by {cite:t}`weather-clarke2016theory`; and `harvest_value` from
-# $\text{LogNormal}(\log 320, 0.12^2)$ in thousands of pounds for frost-free
-# orchard revenue. The posterior dataset is cached to disk so documentation
-# builds stay fast and reproducible; setting `WAGER_REFIT=1` re-runs the
-# sampler.
+# with weakly informative priors $\alpha \sim \mathcal{N}(0.5, 2.0^2)$,
+# $\beta \sim \mathcal{N}(0.2, 0.5^2)$, $\sigma \sim \text{HalfNormal}(2.0)$,
+# and $\nu - 2 \sim \text{Gamma}(2.0, 1/6)$ for finite variance with heavy
+# tails. The same PyMC model declares three 2026 predictive nodes:
+# `station_temp` at $x_{2026} = 2.3$ for the HadCET index; `basis_error` from
+# $\mathcal{N}(-0.6, 0.70^2)\,^\circ\text{C}$ for valley cold-air pooling,
+# introducing basis risk as analysed by {cite:t}`weather-clarke2016theory`; and
+# `harvest_value` from $\text{LogNormal}(\log 320, 0.12^2)$ in thousands of
+# pounds for frost-free revenue. Four NUTS chains draw 1,000 samples each after
+# 1,000 tuning steps; draws are cached to disk for reproducible builds and
+# re-sampled when `WAGER_REFIT=1`.
 
 # %%
 # Verified UK Met Office HadCET seasonal minimum daily temperatures (°C),
 # 15 April to 31 May, 1981-2025 (Parker and Horton, 2005), grouped by decade.
 OBS_YEARS = np.arange(1981, 2026, dtype=np.float64)
-OBS_MIN_TEMP = np.fromstring(
+DECADE_INDEX = (OBS_YEARS - 2003.0) / 10.0
+NEXT_DECADE = (2026.0 - 2003.0) / 10.0
+HADCET_SPRING_MIN = np.fromstring(
     """
     -0.9 -0.6  0.5  0.1 -1.9  2.1  1.3 -1.2 -1.2  1.3
     -1.2  1.7  1.7  0.7 -2.1 -0.4 -2.2  0.1 -2.0 -1.1
@@ -102,6 +113,15 @@ OBS_MIN_TEMP = np.fromstring(
     """,
     sep=" ",
 )
+POSTERIOR_VARS = [
+    "alpha",
+    "beta",
+    "sigma",
+    "nu",
+    "station_temp",
+    "basis_error",
+    "harvest_value",
+]
 
 
 def _resolve_cache_path(filename: str) -> Path:
@@ -115,109 +135,50 @@ def _resolve_cache_path(filename: str) -> Path:
 
 CACHE_PATH = _resolve_cache_path("weather_insurance_posterior.nc")
 
-
-def fit_frost_model(
-    years: np.ndarray,
-    temps: np.ndarray,
-    *,
-    target_year: float = 2026.0,
-    n_chains: int = 4,
-    n_warmup: int = 2000,
-    n_draws: int = 1000,
-    thin: int = 5,
-    seed: int = 2026,
-) -> xr.Dataset:
-    x_dec = (years - 2003.0) / 10.0
-    x_next = (target_year - 2003.0) / 10.0
-
-    def log_posterior(theta: np.ndarray) -> float:
-        alpha, beta, log_sigma, log_nu_m2 = theta
-        sigma, nu_m2 = np.exp(log_sigma), np.exp(log_nu_m2)
-        if not (1e-4 < sigma < 100.0 and 1e-3 < nu_m2 < 500.0):
-            return -np.inf
-        ll = np.sum(
-            stats.t.logpdf(temps, df=nu_m2 + 2.0, loc=alpha + beta * x_dec, scale=sigma)
-        )
-        lp = (
-            stats.norm.logpdf(alpha, 0.0, 3.0)
-            + stats.norm.logpdf(beta, 0.0, 1.0)
-            + stats.halfnorm.logpdf(sigma, scale=2.0)
-            + log_sigma
-            + stats.gamma.logpdf(nu_m2, a=2.0, scale=6.0)
-            + log_nu_m2
-        )
-        return float(ll + lp)
-
-    init = np.array([0.3, 0.2, 0.4, 2.0], dtype=np.float64)
-    map_res = optimize.minimize(lambda th: -log_posterior(th), init, method="BFGS")
-    assert map_res.success, map_res.message
-    map_th, dim = map_res.x, map_res.x.size
-    scale = 2.38**2 / dim
-    chol0 = np.linalg.cholesky(scale * 0.5 * (map_res.hess_inv + map_res.hess_inv.T))
-
-    rng = np.random.default_rng(seed)
-    samples = np.empty((n_chains, n_draws, dim), dtype=np.float64)
-    half_warm = n_warmup // 2
-
-    for chain in range(n_chains):
-        cur = map_th + 0.5 * (chol0 @ rng.normal(size=dim))
-        cur_lp, chol = log_posterior(cur), chol0
-        warm_buf = np.empty((n_warmup, dim), dtype=np.float64)
-        for step in range(n_warmup + n_draws * thin):
-            prop = cur + chol @ rng.normal(size=dim)
-            prop_lp = log_posterior(prop)
-            if np.log(rng.random()) < prop_lp - cur_lp:
-                cur, cur_lp = prop, prop_lp
-            if step < n_warmup:
-                warm_buf[step] = cur
-                if step in (half_warm - 1, n_warmup - 1):
-                    win = warm_buf[step - half_warm + 1 : step + 1]
-                    chol = np.linalg.cholesky(
-                        scale * (np.cov(win.T) + 1e-6 * np.eye(dim))
-                    )
-            elif (step - n_warmup) % thin == 0:
-                samples[chain, (step - n_warmup) // thin] = cur
-
-    alpha, beta = samples[:, :, 0], samples[:, :, 1]
-    sigma, nu = np.exp(samples[:, :, 2]), np.exp(samples[:, :, 3]) + 2.0
-    station_temp = alpha + beta * x_next + sigma * rng.standard_t(df=nu)
-    basis_error = rng.normal(-0.6, 0.70, size=(n_chains, n_draws))
-    harvest_value = rng.lognormal(np.log(320.0), 0.12, size=(n_chains, n_draws))
-
-    return xr.Dataset(
-        {
-            k: (("chain", "draw"), v)
-            for k, v in {
-                "alpha": alpha,
-                "beta": beta,
-                "sigma": sigma,
-                "nu": nu,
-                "station_temp": station_temp,
-                "basis_error": basis_error,
-                "harvest_value": harvest_value,
-            }.items()
-        },
-        coords={
-            "chain": np.arange(n_chains, dtype=np.int32),
-            "draw": np.arange(n_draws, dtype=np.int32),
-        },
+with pm.Model() as frost_model:
+    alpha = pm.Normal("alpha", mu=0.5, sigma=2.0)
+    beta = pm.Normal("beta", mu=0.2, sigma=0.5)
+    sigma = pm.HalfNormal("sigma", sigma=2.0)
+    nu_m2 = pm.Gamma("nu_m2", alpha=2.0, beta=1.0 / 6.0)
+    nu = pm.Deterministic("nu", nu_m2 + 2.0)
+    pm.StudentT(
+        "obs",
+        nu=nu,
+        mu=alpha + beta * DECADE_INDEX,
+        sigma=sigma,
+        observed=HADCET_SPRING_MIN,
     )
-
+    station_temp = pm.StudentT(
+        "station_temp", nu=nu, mu=alpha + beta * NEXT_DECADE, sigma=sigma
+    )
+    basis_error = pm.Normal("basis_error", mu=-0.6, sigma=0.70)
+    harvest_value = pm.LogNormal("harvest_value", mu=np.log(320.0), sigma=0.12)
 
 if CACHE_PATH.exists() and os.environ.get("WAGER_REFIT") != "1":
     with xr.open_dataset(CACHE_PATH, engine="scipy") as ds:
         posterior = ds.load()
 else:
-    posterior = fit_frost_model(OBS_YEARS, OBS_MIN_TEMP)
+    with frost_model:
+        raw_idata = pm.sample(
+            draws=1000,
+            tune=1000,
+            chains=4,
+            cores=1,
+            target_accept=0.9,
+            random_seed=2026,
+            progressbar=False,
+        )
+    posterior = raw_idata["posterior"].dataset[POSTERIOR_VARS].copy()
+    posterior.attrs.clear()
     CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
     posterior.to_netcdf(CACHE_PATH, engine="scipy")
+
+idata = xr.DataTree.from_dict({"posterior": posterior})
 
 
 # %% tags=["remove-input"]
 def _gbp(val: float, *, signed: bool = False) -> str:
-    if val < 0.0:
-        return f"-£{abs(val):.2f}k"
-    return f"{'+£' if signed else '£'}{val:.2f}k"
+    return f"-£{abs(val):.2f}k" if val < 0 else f"{'+£' if signed else '£'}{val:.2f}k"
 
 
 def _glue_all(mapping: dict[str, object]) -> None:
@@ -226,6 +187,7 @@ def _glue_all(mapping: dict[str, object]) -> None:
 
 
 orchard_draws = posterior["station_temp"] + posterior["basis_error"]
+p_frost_15 = 100.0 * float((orchard_draws < -1.5).mean())
 _glue_all(
     {
         "weather_beta_mean": f"{float(posterior['beta'].mean()):+.2f}",
@@ -235,58 +197,86 @@ _glue_all(
         "weather_station_mean": float(posterior["station_temp"].mean()),
         "weather_station_q05": float(posterior["station_temp"].quantile(0.05)),
         "weather_orchard_q05": float(orchard_draws.quantile(0.05)),
-        "weather_p_frost_15": 100.0 * float((orchard_draws < -1.5).mean()),
+        "weather_p_frost_15": p_frost_15,
         "weather_p_frost_25": 100.0 * float((orchard_draws < -2.5).mean()),
     }
 )
 
+# %%
+yr = np.linspace(1981.0, 2026.0, 91)
+a_s, b_s = posterior["alpha"].values.ravel(), posterior["beta"].values.ravel()
+trend = a_s[:, None] + b_s[:, None] * ((yr - 2003.0) / 10.0)[None, :]
+lo, hi = np.quantile(trend, [0.05, 0.95], axis=0)
+tg = np.linspace(-6.0, 6.0, 300)
+st_kde = stats.gaussian_kde(posterior["station_temp"].values.ravel())(tg)
+or_kde = stats.gaussian_kde(orchard_draws.values.ravel())(tg)
+
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(9.4, 3.6))
+ax1.fill_between(yr, lo, hi, color="oxblood", alpha=0.16, lw=0, label="90% band")
+ax1.plot(yr, trend.mean(axis=0), color="oxblood", lw=2.0, label="Posterior mean")
+ax1.scatter(OBS_YEARS, HADCET_SPRING_MIN, color="ink", s=22, alpha=0.8, zorder=3)
+ax1.axhline(-1.5, color="warning", ls="--", lw=1.2, label="-1.5 °C threshold")
+ax1.set(xlabel="Year", ylabel="Seasonal minimum (°C)", xlim=(1980, 2027))
+ax1.legend(loc="upper left")
+plotting.serif_title("Central England late-spring minima, 1981-2025", ax1)
+
+ax2.plot(tg, st_kde, color="muted", ls="--", lw=1.8, label="HadCET station")
+ax2.plot(tg, or_kde, color="oxblood", lw=2.1, label="Orchard with pooling")
+ax2.fill_between(tg, 0.0, or_kde, where=tg <= -1.5, color="oxblood", alpha=0.16, lw=0)
+ax2.axvline(-1.5, color="warning", ls="--", lw=1.2)
+arr = {"arrowstyle": "->", "color": "oxblood", "lw": 0.9}
+ax2.annotate(
+    f"{p_frost_15:.1f}% below -1.5 °C",
+    xy=(-2.2, 0.045),
+    xytext=(-5.7, 0.17),
+    color="oxblood",
+    fontsize=8.5,
+    arrowprops=arr,
+)
+ax2.set(xlabel="2026 minimum (°C)", ylabel="Density", xlim=(-6, 6), ylim=(0, 0.30))
+ax2.legend(loc="upper right")
+plotting.serif_title("2026 predictive temperature and basis risk", ax2)
+plt.show()
+
 # %% [markdown]
-# The fitted climate posterior estimates a modest warming trend of
+# The PyMC posterior estimates a modest warming trend of
 # {glue:text}`weather_beta_mean` ± {glue:text}`weather_beta_sd:.2f` °C per
 # decade alongside an interannual scale of {glue:text}`weather_sigma_mean:.2f` °C
-# and median Student-$t$ degrees of freedom {glue:text}`weather_nu_median:.1f`.
-# Even with warming, interannual variability dominates the 2026 outlook: the
-# regional HadCET predictive mean sits at {glue:text}`weather_station_mean:.2f` °C
-# with a 5th percentile of {glue:text}`weather_station_q05:.2f` °C. Once valley
-# cold-air pooling is added, the orchard's 5th percentile drops to
-# {glue:text}`weather_orchard_q05:.2f` °C, giving an
-# {glue:text}`weather_p_frost_15:.1f`% chance of dropping below $-1.5\,^\circ\text{C}$
-# and a {glue:text}`weather_p_frost_25:.1f`% chance of a severe freeze below
+# and median degrees of freedom {glue:text}`weather_nu_median:.1f`. Year-to-year
+# swings still dominate 2026: HadCET has a predictive mean of
+# {glue:text}`weather_station_mean:.2f` °C and 5th percentile of
+# {glue:text}`weather_station_q05:.2f` °C, while cold-air pooling pulls the
+# orchard's 5th percentile to {glue:text}`weather_orchard_q05:.2f` °C, leaving a
+# {glue:text}`weather_p_frost_15:.1f`% chance below $-1.5\,^\circ\text{C}$ and a
+# {glue:text}`weather_p_frost_25:.1f`% chance of a severe freeze below
 # $-2.5\,^\circ\text{C}$.
 #
-# ## Orchard economics and candidate actions
+# ## Selecting a frost protection plan under tail risk
 #
-# Passing `posterior` to `wager.Belief.from_dataset` wraps the four-chain draws
+# Passing `idata` to `wager.Belief.from_datatree` wraps the four-chain draws
 # into an immutable belief preserving `("chain", "draw")` structure for
 # split-chain effective sample size and Monte Carlo standard error diagnostics
-# following {cite:t}`weather-vehtari2021rank`. Draws from PyMC, NumPyro, Stan,
-# or ensemble weather forecast systems can be ingested identically through
-# `wager.Belief.from_datatree` or `wager.Belief.from_inferencedata`.
+# following {cite:t}`weather-vehtari2021rank`. Crop loss follows a logistic
+# injury curve incorporating radiative-frost field safety margins from
+# {cite:t}`weather-snyder2005frost`, reaching 10% damage near
+# $-1.5\,^\circ\text{C}$, 50% at $-2.4\,^\circ\text{C}$, and 90% near
+# $-3.3\,^\circ\text{C}$. Fixed operating expenses and seasonal debt repayments
+# total £190k, so net seasonal payoff in thousands of pounds equals surviving
+# harvest revenue plus any insurance payout minus outlays and fixed costs.
 #
-# Crop loss follows a logistic blossom-and-fruitlet injury curve incorporating
-# radiative-frost field safety margins across the mid-April to May full-bloom
-# and post-bloom fruit-set window following {cite:t}`weather-snyder2005frost`,
-# reaching 10% damage near $-1.5\,^\circ\text{C}$, 50% at $-2.4\,^\circ\text{C}$,
-# and 90% near $-3.3\,^\circ\text{C}$. Fixed pre-harvest operating expenses and
-# seasonal loan repayments total £190k, so net seasonal farm profit in thousands
-# of pounds equals surviving harvest revenue plus any insurance payout minus
-# protection outlays and fixed obligations.
-#
-# Before budburst, the grower commits to one of four discrete actions.
-# Remaining `uninsured` avoids upfront outlays yet leaves the farm fully exposed
-# to deep frost. Buying `parametric_cover` pays a £23.5k commercial premium for
-# an index contract settling on `station_temp` that pays £80k per degree below
-# $-0.5\,^\circ\text{C}$ up to a £240k cap. Leasing `frost_fans` costs £36.0k
-# for wind machines that raise effective orchard temperature by
-# $2.0\,^\circ\text{C}$ directly on site, eliminating basis risk. Finally,
-# `fans_plus_cover` pairs the wind machines with a catastrophic parametric layer
-# costing £8.2k that pays £75k per degree below $-1.5\,^\circ\text{C}$ up to a
-# £180k cap.
+# Before budburst, the grower selects one of four actions. Remaining `uninsured`
+# pays nothing upfront yet leaves the orchard exposed to deep frost. Buying
+# `parametric_cover` costs £23.5k for a `station_temp` index paying £80k per
+# degree below $-0.5\,^\circ\text{C}$ up to £240k. Leasing `frost_fans` costs
+# £36.0k for wind machines that warm the orchard by $2.0\,^\circ\text{C}$ on
+# site, removing radiative basis risk. Pairing them in `fans_plus_cover` adds a
+# £8.2k catastrophic layer paying £75k per degree below $-1.5\,^\circ\text{C}$
+# up to £180k. We solve under `MeanCVaR(alpha=0.05, risk_weight=0.5)` to weigh
+# expected profit equally against worst-5% cashflow following
+# {cite:t}`weather-rockafellar2000cvar`.
 
 # %%
 FIXED_COST, PARAMETRIC_PREMIUM, FAN_COST, CAT_PREMIUM = 190.0, 23.5, 36.0, 8.2
-
-# Each action maps to (warming_lift_C, upfront_outlay_k, optional (strike, tick, cap)).
 ACTION_SPECS: dict[str, tuple[float, float, tuple[float, float, float] | None]] = {
     "uninsured": (0.0, 0.0, None),
     "parametric_cover": (0.0, PARAMETRIC_PREMIUM, (-0.5, 80.0, 240.0)),
@@ -306,340 +296,161 @@ def index_payout(
 
 
 def seasonal_profit(action: str, draws: xr.Dataset) -> xr.DataArray:
-    lift, outlay, contract = ACTION_SPECS[action]
-    effective_temp = draws["station_temp"] + draws["basis_error"] + lift
+    lift, outlay, spec = ACTION_SPECS[action]
+    eff_temp = draws["station_temp"] + draws["basis_error"] + lift
     payout = (
         0.0
-        if contract is None
+        if spec is None
         else index_payout(
-            draws["station_temp"],
-            strike=contract[0],
-            tick=contract[1],
-            cap=contract[2],
+            draws["station_temp"], strike=spec[0], tick=spec[1], cap=spec[2]
         )
     )
-    return (
-        draws["harvest_value"] * (1.0 - blossom_damage(effective_temp))
-        + payout
-        - outlay
-        - FIXED_COST
-    )
+    revenue = draws["harvest_value"] * (1.0 - blossom_damage(eff_temp))
+    return revenue + payout - outlay - FIXED_COST
 
 
-belief = wager.Belief.from_dataset(posterior)
+belief = wager.Belief.from_datatree(idata, group="posterior")
 frost_decision = wager.Decision(
     belief, actions=list(ACTION_SPECS), payoff=seasonal_profit
 )
-
-ev_result = frost_decision.solve(wager.ExpectedValue())
-ev_result
+protection_result = frost_decision.solve(wager.MeanCVaR(alpha=0.05, risk_weight=0.5))
+protection_result
 
 # %% tags=["remove-input"]
-assert ev_result.best_action == "uninsured"
+assert protection_result.best_action == "fans_plus_cover"
+tbl = protection_result.table
+ev, cvar_05 = tbl["expected"], 2.0 * tbl["score"] - tbl["expected"]
+assert float(cvar_05.sel(action="fans_plus_cover")) > 0.0
+
+
+def _a(da: xr.DataArray, action: str) -> float:
+    return float(da.sel(action=action))
+
+
 st = posterior["station_temp"]
-param_contract = ACTION_SPECS["parametric_cover"][2]
-cat_contract = ACTION_SPECS["fans_plus_cover"][2]
-assert param_contract is not None
-assert cat_contract is not None
-fair_param = float(
-    index_payout(
-        st, strike=param_contract[0], tick=param_contract[1], cap=param_contract[2]
-    ).mean()
-)
-fair_cat = float(
-    index_payout(
-        st, strike=cat_contract[0], tick=cat_contract[1], cap=cat_contract[2]
-    ).mean()
-)
-ev_tbl = ev_result.table
+pc, cc = ACTION_SPECS["parametric_cover"][2], ACTION_SPECS["fans_plus_cover"][2]
+assert pc is not None
+assert cc is not None
+fair_p = float(index_payout(st, strike=pc[0], tick=pc[1], cap=pc[2]).mean())
+fair_c = float(index_payout(st, strike=cc[0], tick=cc[1], cap=cc[2]).mean())
 _glue_all(
     {
-        "weather_param_loading": 100.0 * (PARAMETRIC_PREMIUM / fair_param - 1.0),
-        "weather_cat_loading": 100.0 * (CAT_PREMIUM / fair_cat - 1.0),
-        "weather_ev_best_score": _gbp(float(ev_result.best_score)),
-        "weather_ev_best_se": _gbp(float(ev_tbl["mc_se"].sel(action="uninsured"))),
-        "weather_ev_param_diff": _gbp(
-            float(-ev_tbl["diff"].sel(action="parametric_cover"))
-        ),
-        "weather_ev_param_diff_se": _gbp(
-            float(ev_tbl["diff_se"].sel(action="parametric_cover"))
+        "weather_param_loading": 100.0 * (PARAMETRIC_PREMIUM / fair_p - 1.0),
+        "weather_cat_loading": 100.0 * (CAT_PREMIUM / fair_c - 1.0),
+        "weather_mcvar_hybrid": _gbp(_a(tbl["score"], "fans_plus_cover")),
+        "weather_mcvar_hybrid_se": _gbp(_a(tbl["mc_se"], "fans_plus_cover")),
+        "weather_mcvar_fans_gap": _gbp(-_a(tbl["diff"], "frost_fans")),
+        "weather_mcvar_fans_gap_se": _gbp(_a(tbl["diff_se"], "frost_fans")),
+        "weather_ev_unins": _gbp(_a(ev, "uninsured")),
+        "weather_ev_hybrid": _gbp(_a(ev, "fans_plus_cover")),
+        "weather_ev_tradeoff": _gbp(_a(ev, "uninsured") - _a(ev, "fans_plus_cover")),
+        "weather_cvar_unins": _gbp(_a(cvar_05, "uninsured")),
+        "weather_cvar_param": _gbp(_a(cvar_05, "parametric_cover")),
+        "weather_cvar_fans": _gbp(_a(cvar_05, "frost_fans")),
+        "weather_cvar_hybrid": _gbp(_a(cvar_05, "fans_plus_cover"), signed=True),
+        "weather_cvar_lift": _gbp(
+            _a(cvar_05, "fans_plus_cover") - _a(cvar_05, "uninsured")
         ),
     }
 )
 
-# %% [markdown]
-# Under risk-neutral expected profit, remaining `uninsured` leads at
-# {glue:text}`weather_ev_best_score` ± {glue:text}`weather_ev_best_se`, ahead of
-# `parametric_cover` by {glue:text}`weather_ev_param_diff` ±
-# {glue:text}`weather_ev_param_diff_se`. Relative to posterior-predictive
-# expected payouts, the commercial premiums represent a
-# {glue:text}`weather_param_loading:.1f`% loading on `parametric_cover` and a
-# {glue:text}`weather_cat_loading:.1f`% loading on the catastrophic layer in
-# `fans_plus_cover`. Because index premiums carry positive loading and wind
-# machines must be leased before frost arrives, every protective action reduces
-# expected seasonal profit.
-#
-# ## Comparing risk preferences and the cost of basis risk
-#
-# A family-owned orchard rarely evaluates ruinous losses linearly. Calling
-# `Decision.compare` evaluates all four actions side by side across
-# `ExpectedValue()`, the Constant Absolute Risk Aversion certainty equivalent
-# `CARA.from_risk_tolerance(tolerance=250.0)` of {cite:t}`weather-pratt1964risk`,
-# a balanced `MeanCVaR(alpha=0.05, risk_weight=0.5)` criterion, and pure
-# lower-tail `CVaR(alpha=0.05)` following {cite:t}`weather-rockafellar2000cvar`.
-
 # %%
-risk_comparison = frost_decision.compare(
-    [
-        wager.ExpectedValue(),
-        wager.CARA.from_risk_tolerance(tolerance=250.0),
-        wager.MeanCVaR(alpha=0.05, risk_weight=0.5),
-        wager.CVaR(alpha=0.05),
-    ]
-)
-risk_comparison
-
-# %% tags=["remove-input"]
-assert risk_comparison.winners == {
-    "expected_value": "uninsured",
-    "cara(0.004)": "parametric_cover",
-    "mean_cvar(0.05, w=0.5)": "fans_plus_cover",
-    "cvar(0.05)": "fans_plus_cover",
+pg = np.linspace(-260.0, 220.0, 320)
+styles = {
+    "fans_plus_cover": ("oxblood", "-", 2.3, (8, 8, "left")),
+    "frost_fans": (PALETTE[1], "-", 1.6, (8, 6, "left")),
+    "parametric_cover": ("warning", "--", 1.6, (8, -14, "left")),
+    "uninsured": ("muted", ":", 1.6, (-8, 8, "right")),
 }
-sc = risk_comparison.table["score"]
-cara_param = float(sc.sel(criterion="cara(0.004)", action="parametric_cover"))
-cara_unins = float(sc.sel(criterion="cara(0.004)", action="uninsured"))
-cara_fans = float(sc.sel(criterion="cara(0.004)", action="frost_fans"))
-_glue_all(
-    {
-        "weather_cara_param": _gbp(cara_param),
-        "weather_cara_unins": _gbp(cara_unins),
-        "weather_cara_gain_unins": _gbp(cara_param - cara_unins),
-        "weather_cara_gain_fans": _gbp(cara_param - cara_fans),
-        "weather_cvar_unins_loss": _gbp(
-            abs(float(sc.sel(criterion="cvar(0.05)", action="uninsured")))
-        ),
-        "weather_cvar_param_loss": _gbp(
-            abs(float(sc.sel(criterion="cvar(0.05)", action="parametric_cover")))
-        ),
-        "weather_cvar_fans_loss": _gbp(
-            abs(float(sc.sel(criterion="cvar(0.05)", action="frost_fans")))
-        ),
-        "weather_cvar_hybrid": _gbp(
-            float(sc.sel(criterion="cvar(0.05)", action="fans_plus_cover")), signed=True
-        ),
-    }
+
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(9.6, 3.8))
+for act, (col, ls, lw, _) in styles.items():
+    kde = stats.gaussian_kde(seasonal_profit(act, posterior).values.ravel())(pg)
+    ax1.plot(pg, kde, color=col, ls=ls, lw=lw, label=act)
+ax1.axvline(0.0, color="ink", ls=":", lw=1.0, alpha=0.6)
+ax1.set(xlabel="Seasonal net profit (£k)", ylabel="Density", xlim=(-260, 220))
+ax1.legend(loc="upper left")
+plotting.serif_title("Seasonal profit distributions across actions", ax1)
+
+ev_x = np.linspace(86.0, 105.0, 100)
+contours = (
+    (_a(tbl["score"], "fans_plus_cover"), "--", "oxblood"),
+    (25, ":", "muted"),
+    (-30, ":", "muted"),
 )
+for lvl, ls, col in contours:
+    ax2.plot(ev_x, 2.0 * lvl - ev_x, color=col, ls=ls, lw=1.0, alpha=0.65)
+ax2.axhline(0.0, color="ink", ls=":", lw=1.0, alpha=0.55)
+for act, (col, _, _, (dx, dy, ha)) in styles.items():
+    xv, yv, best = _a(ev, act), _a(cvar_05, act), act == "fans_plus_cover"
+    ax2.scatter(xv, yv, color=col, s=85 if best else 50, zorder=5)
+    t_kw = {"ha": ha, "fontsize": 8.5, "color": "oxblood" if best else "body"}
+    if best:
+        t_kw["fontweight"] = "semibold"
+    ax2.annotate(act, xy=(xv, yv), xytext=(dx, dy), textcoords="offset points", **t_kw)
+ax2.set(
+    xlabel="Expected profit (£k)",
+    ylabel="Worst-5% CVaR (£k)",
+    xlim=(87, 104.5),
+    ylim=(-185, 32),
+)
+plotting.serif_title("Expected profit against worst-5% tail cashflow", ax2)
+plt.show()
 
 # %% [markdown]
-# Risk preferences partition the decision cleanly. Moderate risk aversion under
-# `CARA(0.004)` shifts the choice from `uninsured` at
-# {glue:text}`weather_cara_unins` to `parametric_cover` at
-# {glue:text}`weather_cara_param`, raising the certainty equivalent by
-# {glue:text}`weather_cara_gain_unins` over remaining uninsured and by
-# {glue:text}`weather_cara_gain_fans` over leasing `frost_fans`. Once tail
-# outcomes receive direct weight under `MeanCVaR(0.05, w=0.5)` or `CVaR(0.05)`,
-# however, basis risk becomes decisive: in the worst 5% of seasons, valley cold
-# pooling leaves `parametric_cover` with an average loss of
-# {glue:text}`weather_cvar_param_loss` compared with
-# {glue:text}`weather_cvar_unins_loss` uninsured and
-# {glue:text}`weather_cvar_fans_loss` under `frost_fans`. Combining on-site
-# warming with catastrophic cover under `fans_plus_cover` lifts the worst 5%
-# tail into positive profit at {glue:text}`weather_cvar_hybrid`, echoing the
-# finding of {cite:t}`weather-clarke2016theory` that strong downside aversion
-# penalises standalone index insurance when basis risk is present.
+# Under `MeanCVaR(0.05, w=0.5)`, `fans_plus_cover` wins at
+# {glue:text}`weather_mcvar_hybrid` ± {glue:text}`weather_mcvar_hybrid_se`,
+# ahead of `frost_fans` by {glue:text}`weather_mcvar_fans_gap` ±
+# {glue:text}`weather_mcvar_fans_gap_se`. Commercial premiums carry a
+# {glue:text}`weather_param_loading:.1f`% loading on `parametric_cover` and a
+# {glue:text}`weather_cat_loading:.1f`% loading on the catastrophic layer,
+# lowering expected profit by {glue:text}`weather_ev_tradeoff` from
+# {glue:text}`weather_ev_unins` `uninsured` to {glue:text}`weather_ev_hybrid`
+# under `fans_plus_cover`.
 #
-# ## Enforcing a farm solvency constraint
+# In exchange, worst-5% seasonal cashflow rises by
+# {glue:text}`weather_cvar_lift`. Remaining `uninsured` averages
+# {glue:text}`weather_cvar_unins`, and standalone `parametric_cover` still
+# averages {glue:text}`weather_cvar_param` because valley cold-air pooling
+# damages blossoms when HadCET triggers only a partial payout, echoing
+# {cite:t}`weather-clarke2016theory`. Active `frost_fans` remove radiative
+# basis risk yet still leave {glue:text}`weather_cvar_fans` during extreme
+# freezes that overwhelm their $2.0\,^\circ\text{C}$ lift. Pairing wind
+# machines with the catastrophic layer in `fans_plus_cover` lifts worst-5%
+# profit into positive territory at {glue:text}`weather_cvar_hybrid`, reaching
+# the highest `MeanCVaR` contour shown by the dashed oxblood line.
 #
-# Even an expected-profit maximiser rarely operates without lender covenants.
-# Suppose the grower's credit facility requires at least a 95% posterior
-# probability of covering all £190k of fixed operating and debt-service
-# obligations, so net seasonal profit must remain non-negative with probability
-# at least 0.95. Passing a `wager.Constraint` on
-# `wager.ThresholdProbability(threshold=0.0)` into `Decision.solve` evaluates
-# every action's solvency probability and restricts selection to feasible
-# choices.
-
-# %%
-solvency_probs = frost_decision.solve(wager.ThresholdProbability(threshold=0.0))
-solvency_probs
-
-# %%
-solvency_covenant = wager.Constraint(
-    wager.ThresholdProbability(threshold=0.0), lower=0.95
-)
-constrained_ev = frost_decision.solve(
-    wager.ExpectedValue(), constraints=[solvency_covenant]
-)
-constrained_ev
-
-# %% tags=["remove-input"]
-assert constrained_ev.best_action == "frost_fans"
-sp, ct = solvency_probs.table["score"], constrained_ev.table
-_glue_all(
-    {
-        "weather_p_solv_unins": 100.0 * float(sp.sel(action="uninsured")),
-        "weather_p_solv_param": 100.0 * float(sp.sel(action="parametric_cover")),
-        "weather_p_solv_fans": 100.0 * float(sp.sel(action="frost_fans")),
-        "weather_p_solv_hybrid": 100.0 * float(sp.sel(action="fans_plus_cover")),
-        "weather_const_best_score": _gbp(float(constrained_ev.best_score)),
-        "weather_const_best_se": _gbp(float(ct["mc_se"].sel(action="frost_fans"))),
-        "weather_const_gap_hybrid": _gbp(
-            float(-ct["diff"].sel(action="fans_plus_cover"))
-        ),
-        "weather_const_gap_hybrid_se": _gbp(
-            float(ct["diff_se"].sel(action="fans_plus_cover"))
-        ),
-    }
-)
-
-# %% [markdown]
-# Solvency probabilities reveal the operational consequence of basis risk.
-# Remaining `uninsured` breaks even in only {glue:text}`weather_p_solv_unins:.1f`%
-# of draws, and `parametric_cover` reaches {glue:text}`weather_p_solv_param:.1f`%,
-# falling short of the 95% covenant because severe local frosts can still occur
-# when the regional index triggers an inadequate payout. Both `frost_fans` at
-# {glue:text}`weather_p_solv_fans:.1f`% and `fans_plus_cover` at
-# {glue:text}`weather_p_solv_hybrid:.1f`% satisfy the covenant. Among feasible
-# choices, `frost_fans` maximises expected profit at
-# {glue:text}`weather_const_best_score` ± {glue:text}`weather_const_best_se`,
-# outperforming `fans_plus_cover` by {glue:text}`weather_const_gap_hybrid` ±
-# {glue:text}`weather_const_gap_hybrid_se`. Every one of the four actions
-# therefore wins under a distinct, economically coherent decision rule.
+# ## Valuing pre-season frost forecasts for wind-machine leasing
 #
-# ## Value of Information for seasonal frost forecasts
+# Before signing a wind-machine lease in early spring, the grower can buy a
+# frost outlook to decide between `uninsured` and `frost_fans`. Restricting
+# Value of Information to this operational choice avoids assuming an insurer
+# holds parametric tariffs fixed while the grower acts on a private forecast.
 #
-# Rather than committing blindly in early spring, the grower can purchase
-# seasonal meteorological intelligence before deciding whether to stay
-# uninsured, buy parametric cover, or lease wind machines. Value of Information
-# analysis, introduced by {cite:t}`weather-raiffa1961applied`, places a direct
-# monetary bound on what such forecasts are worth.
-#
-# Evaluating Value of Information across all four actions assumes that
-# commercial parametric tariffs are posted at fixed seasonal rates before the
-# grower acquires a private early-spring outlook. If the insurer observes the
-# same forecast and reprices premiums before purchase, forecast value arises
-# purely from the operational decision between `uninsured` and `frost_fans`,
-# which we report alongside the full-menu figures below.
-#
-# ### Risk-neutral and risk-aware EVPI
-#
-# Calling `Decision.evpi` without arguments computes the Expected Value of
-# Perfect Information under `ExpectedValue()`. Passing any cash-invariant
-# criterion such as `CARA` or `MeanCVaR` computes the exact buying price of
-# perfect foresight under that risk preference.
-
-# %%
-evpi_neutral = frost_decision.evpi()
-evpi_neutral
-
-# %%
-evpi_cara = frost_decision.evpi(wager.CARA.from_risk_tolerance(tolerance=250.0))
-evpi_cara
-
-# %%
-evpi_mcvar = frost_decision.evpi(wager.MeanCVaR(alpha=0.05, risk_weight=0.5))
-evpi_mcvar
+# Expected Value of Perfect Information, written EVPI and due to
+# {cite:t}`weather-raiffa1961applied`, sets the ceiling on any forecast.
+# Expected Value of Partial Perfect Information, written EVPPI, isolates the
+# gain from resolving `station_temp` versus `basis_error` via the penalised
+# B-spline smoother and chain-aware cross-fitting of
+# {cite:t}`weather-strong2014estimating`. Regression-based Expected Value of
+# Sample Information, written EVSI after {cite:t}`weather-strong2015estimating`,
+# then tests two products against their fees via Expected Net Benefit of
+# Sampling, written ENBS: a £4.0k sub-seasonal outlook predicting `station_temp`
+# to $0.85\,^\circ\text{C}$, and a £28.0k bespoke dynamical and microclimate
+# package predicting `station_temp` to $0.35\,^\circ\text{C}$ and `basis_error`
+# to $0.45\,^\circ\text{C}$.
 
 # %%
 ops_decision = wager.Decision(
     belief, actions=["uninsured", "frost_fans"], payoff=seasonal_profit
 )
 ops_evpi = ops_decision.evpi()
-ops_evpi
-
-# %% tags=["remove-input"]
-_glue_all(
-    {
-        "weather_evpi_ev": _gbp(float(evpi_neutral.value)),
-        "weather_evpi_ev_se": _gbp(float(evpi_neutral.mc_se)),
-        "weather_evpi_ops": _gbp(float(ops_evpi.value)),
-        "weather_evpi_ops_se": _gbp(float(ops_evpi.mc_se)),
-        "weather_evpi_cara": _gbp(float(evpi_cara.value)),
-        "weather_evpi_cara_se": _gbp(float(evpi_cara.mc_se)),
-        "weather_evpi_mcvar": _gbp(float(evpi_mcvar.value)),
-        "weather_evpi_mcvar_se": _gbp(float(evpi_mcvar.mc_se)),
-    }
-)
-
-# %% [markdown]
-# Under fixed early-spring tariff premiums, knowing the upcoming season's exact
-# frost and market realisation before acting is worth
-# {glue:text}`weather_evpi_ev` ± {glue:text}`weather_evpi_ev_se` to a
-# risk-neutral grower. Restricting the choice to operational frost-fan leasing
-# against remaining uninsured—removing the ability to time fixed-tariff
-# insurance—still yields an EVPI of {glue:text}`weather_evpi_ops` ±
-# {glue:text}`weather_evpi_ops_se`. Risk aversion raises willingness to pay for
-# climate foresight further still: risk-aware EVPI climbs to
-# {glue:text}`weather_evpi_cara` ± {glue:text}`weather_evpi_cara_se` under
-# `CARA(0.004)` and {glue:text}`weather_evpi_mcvar` ±
-# {glue:text}`weather_evpi_mcvar_se` under `MeanCVaR(0.05, w=0.5)`, reflecting
-# the extra value of avoiding worst-case frost losses without paying for
-# protection in benign years.
-#
-# ### Which uncertainty drives the choice: cross-fitted EVPPI
-#
-# Perfect knowledge of every variable is unattainable, so the grower needs to
-# know whether to spend monitoring budgets on regional climate forecasts,
-# on-site microclimate sensors, or apple market intelligence. Expected Value of
-# Partial Perfect Information, or EVPPI, isolates the expected gain from
-# resolving one belief variable at a time via the penalised B-spline smoother
-# and chain-aware cross-fitting of {cite:t}`weather-strong2014estimating`.
+ops_evppi_station = ops_decision.evppi("station_temp")
+ops_evppi_basis = ops_decision.evppi("basis_error")
+ops_evppi_station
 
 # %%
-evppi_station = frost_decision.evppi("station_temp")
-evppi_station
-
-# %%
-evppi_basis = frost_decision.evppi("basis_error")
-evppi_basis
-
-# %%
-evppi_harvest = frost_decision.evppi("harvest_value")
-evppi_harvest
-
-# %% tags=["remove-input"]
-_glue_all(
-    {
-        "weather_evppi_st": _gbp(float(evppi_station.value)),
-        "weather_evppi_st_se": _gbp(float(evppi_station.mc_se)),
-        "weather_evppi_st_pct": 100.0
-        * float(evppi_station.value)
-        / float(evpi_neutral.value),
-        "weather_evppi_basis": _gbp(float(evppi_basis.value)),
-        "weather_evppi_basis_se": _gbp(float(evppi_basis.mc_se)),
-        "weather_evppi_harv": _gbp(float(evppi_harvest.value)),
-        "weather_evppi_harv_se": _gbp(float(evppi_harvest.mc_se)),
-    }
-)
-
-# %% [markdown]
-# Regional late-spring temperature `station_temp` accounts for
-# {glue:text}`weather_evppi_st_pct:.1f`% of total EVPI at
-# {glue:text}`weather_evppi_st` ± {glue:text}`weather_evppi_st_se`. Resolving
-# the site microclimate anomaly `basis_error` alone yields a smaller gain of
-# {glue:text}`weather_evppi_basis` ± {glue:text}`weather_evppi_basis_se`,
-# because knowing whether severe cold-air pooling occurs in the valley indicates
-# when leasing wind machines beats staying uninsured. By contrast,
-# `harvest_value` produces an unclamped cross-fitted estimate of
-# {glue:text}`weather_evppi_harv` ± {glue:text}`weather_evppi_harv_se`,
-# confirming that wholesale apple price uncertainty does not change the optimal
-# frost action.
-#
-# ### Valuing forecast products: EVSI and ENBS
-#
-# Real meteorological services deliver noisy forecasts rather than perfect
-# foresight. Regression-based Expected Value of Sample Information, or EVSI,
-# introduced by {cite:t}`weather-strong2015estimating`, evaluates the expected
-# gain from conditioning the grower's policy on simulated forecast summaries,
-# while the Expected Net Benefit of Sampling, or ENBS, subtracts the forecast
-# fee directly in thousands of pounds.
-#
-# We compare two pre-season purchases: a £4.0k commercial sub-seasonal frost
-# outlook predicting `station_temp` with forecast error standard deviation
-# $0.85\,^\circ\text{C}$, and a £28.0k bespoke dynamical downscaling and orchard
-# microclimate package predicting `station_temp` to $0.35\,^\circ\text{C}$ and
-# `basis_error` to $0.45\,^\circ\text{C}$.
+ops_evppi_basis
 
 
 # %%
@@ -648,68 +459,112 @@ def subseasonal_outlook(ds: xr.Dataset, gen: np.random.Generator) -> np.ndarray:
 
 
 def bespoke_forecast_package(ds: xr.Dataset, gen: np.random.Generator) -> xr.Dataset:
+    st_fc = gen.normal(ds["station_temp"].values, 0.35)
+    ba_fc = gen.normal(ds["basis_error"].values, 0.45)
     return xr.Dataset(
         {
-            "forecast_station": (
-                ("chain", "draw"),
-                gen.normal(ds["station_temp"].values, 0.35),
-            ),
-            "forecast_basis": (
-                ("chain", "draw"),
-                gen.normal(ds["basis_error"].values, 0.45),
-            ),
+            "forecast_station": (("chain", "draw"), st_fc),
+            "forecast_basis": (("chain", "draw"), ba_fc),
         }
     )
 
 
-outlook_evsi = frost_decision.evsi(simulate=subseasonal_outlook, seed=42, cost=4.0)
+outlook_evsi = ops_decision.evsi(simulate=subseasonal_outlook, seed=42, cost=4.0)
 outlook_evsi
 
 # %%
-bespoke_evsi = frost_decision.evsi(
-    simulate=bespoke_forecast_package, seed=42, cost=28.0
-)
+bespoke_evsi = ops_decision.evsi(simulate=bespoke_forecast_package, seed=42, cost=28.0)
 bespoke_evsi
 
-# %%
-ops_outlook = ops_decision.evsi(simulate=subseasonal_outlook, seed=42, cost=4.0)
-ops_outlook
-
 # %% tags=["remove-input"]
+assert float(ops_evppi_station.value) > float(ops_evppi_basis.value)
+out_enbs = float(outlook_evsi.net_benefit or 0.0)
+besp_enbs = float(bespoke_evsi.net_benefit or 0.0)
+assert out_enbs > 0.0
+assert besp_enbs < 0.0
+
+evpi_v, st_v, ba_v = (
+    float(ops_evpi.value),
+    float(ops_evppi_station.value),
+    float(ops_evppi_basis.value),
+)
+out_v, besp_v = float(outlook_evsi.value), float(bespoke_evsi.value)
 _glue_all(
     {
-        "weather_evsi_out": _gbp(float(outlook_evsi.value)),
+        "weather_ops_evpi": _gbp(evpi_v),
+        "weather_ops_evpi_se": _gbp(float(ops_evpi.mc_se)),
+        "weather_evppi_st": _gbp(st_v),
+        "weather_evppi_st_se": _gbp(float(ops_evppi_station.mc_se)),
+        "weather_evppi_st_pct": 100.0 * st_v / evpi_v,
+        "weather_evppi_basis": _gbp(ba_v),
+        "weather_evppi_basis_se": _gbp(float(ops_evppi_basis.mc_se)),
+        "weather_evsi_out": _gbp(out_v),
         "weather_evsi_out_se": _gbp(float(outlook_evsi.mc_se)),
-        "weather_enbs_out": _gbp(float(outlook_evsi.net_benefit or 0.0), signed=True),
-        "weather_ops_evsi_out": _gbp(float(ops_outlook.value)),
-        "weather_ops_evsi_out_se": _gbp(float(ops_outlook.mc_se)),
-        "weather_ops_enbs_out": _gbp(
-            float(ops_outlook.net_benefit or 0.0), signed=True
-        ),
-        "weather_evsi_besp": _gbp(float(bespoke_evsi.value)),
+        "weather_enbs_out": _gbp(out_enbs, signed=True),
+        "weather_evsi_besp": _gbp(besp_v),
         "weather_evsi_besp_se": _gbp(float(bespoke_evsi.mc_se)),
-        "weather_enbs_besp": _gbp(float(bespoke_evsi.net_benefit or 0.0), signed=True),
-        "weather_extra_evsi": _gbp(
-            float(bespoke_evsi.value) - float(outlook_evsi.value)
-        ),
+        "weather_enbs_besp": _gbp(besp_enbs, signed=True),
+        "weather_extra_evsi": _gbp(besp_v - out_v),
         "weather_extra_fee": _gbp(
-            float(bespoke_evsi.cost or 0.0) - float(outlook_evsi.cost or 0.0)
+            float(bespoke_evsi.cost or 0) - float(outlook_evsi.cost or 0)
         ),
     }
 )
 
+# %%
+rows = [
+    ("Perfect foresight (EVPI)", ops_evpi, "ink"),
+    ("Regional station temp (EVPPI)", ops_evppi_station, "muted"),
+    ("Orchard pooling (EVPPI)", ops_evppi_basis, "muted"),
+    ("Sub-seasonal outlook (EVSI)", outlook_evsi, "oxblood"),
+    ("Bespoke package (EVSI)", bespoke_evsi, "warning"),
+]
+y = np.arange(len(rows))
+vals, ses = [float(r[1].value) for r in rows], [float(r[1].mc_se) for r in rows]
+
+fig, ax = plt.subplots(figsize=(8.6, 3.6))
+bar_kw = {"ecolor": "ink", "capsize": 2.5, "error_kw": {"lw": 1.0}}
+ax.barh(y, vals, xerr=ses, height=0.56, color=[r[2] for r in rows], **bar_kw)
+ax.axvline(vals[0], color="ink", ls=":", lw=1.0, alpha=0.55, label="EVPI ceiling")
+ax.plot([vals[4], 28.0], [4, 4], color="warning", ls="--", lw=1.0, alpha=0.65)
+fee_kw = {"marker": "D", "s": 48, "color": "paper", "edgecolor": "ink", "lw": 1.4}
+ax.scatter([4.0, 28.0], [3, 4], zorder=5, label="Quoted forecast fee", **fee_kw)
+for i in range(3):
+    ax.text(vals[i] + ses[i] + 0.6, i, f"£{vals[i]:.2f}k", va="center", fontsize=8.5)
+out_lbl = f"£{vals[3]:.2f}k vs £4.0k fee (ENBS {_gbp(out_enbs, signed=True)})"
+besp_lbl = f"£{vals[4]:.2f}k vs £28.0k fee (ENBS {_gbp(besp_enbs, signed=True)})"
+lbl_kw = {"va": "center", "fontsize": 8.5, "fontweight": "semibold"}
+ax.text(vals[3] + ses[3] + 0.6, 3, out_lbl, color="oxblood", **lbl_kw)
+ax.text(28.8, 4, besp_lbl, color="warning", **lbl_kw)
+ax.set(yticks=y, yticklabels=[r[0] for r in rows], xlim=(0, 52))
+ax.set_xlabel("Expected value of information (£k, ±1 MCSE)")
+ax.invert_yaxis()
+ax.grid(axis="x", color="hairline", lw=0.6, alpha=0.8)
+ax.grid(axis="y", visible=False)
+ax.legend(loc="upper right")
+plotting.serif_title("Forecast valuation for operational wind-machine leasing", ax)
+plt.show()
+
 # %% [markdown]
-# The £4.0k sub-seasonal frost outlook delivers an EVSI of
-# {glue:text}`weather_evsi_out` ± {glue:text}`weather_evsi_out_se` and an ENBS of
-# {glue:text}`weather_enbs_out` under fixed seasonal tariffs; even when
-# restricted purely to the operational wind-machine choice, its EVSI is
-# {glue:text}`weather_ops_evsi_out` ± {glue:text}`weather_ops_evsi_out_se` and
-# its ENBS remains {glue:text}`weather_ops_enbs_out`. Commissioning the £28.0k
-# bespoke dynamical and microclimate package raises EVSI to
+# Perfect foresight sets an upper bound of {glue:text}`weather_ops_evpi` ±
+# {glue:text}`weather_ops_evpi_se` on any forecast guiding the operational
+# choice between `uninsured` and `frost_fans`. Resolving regional temperature
+# `station_temp` captures {glue:text}`weather_evppi_st_pct:.1f`% of that
+# ceiling at {glue:text}`weather_evppi_st` ± {glue:text}`weather_evppi_st_se`,
+# whereas site pooling `basis_error` alone yields
+# {glue:text}`weather_evppi_basis` ± {glue:text}`weather_evppi_basis_se`,
+# confirming that regional frost severity dominates wind-machine leasing value.
+#
+# Against quoted fees, the £4.0k sub-seasonal outlook achieves an EVSI of
+# {glue:text}`weather_evsi_out` ± {glue:text}`weather_evsi_out_se` and a
+# positive ENBS of {glue:text}`weather_enbs_out`, comfortably paying for itself.
+# The £28.0k bespoke dynamical and microclimate package lifts EVSI to
 # {glue:text}`weather_evsi_besp` ± {glue:text}`weather_evsi_besp_se`, adding
 # only {glue:text}`weather_extra_evsi` of decision value for an extra
 # {glue:text}`weather_extra_fee` in fees and pushing ENBS to
-# {glue:text}`weather_enbs_besp`.
+# {glue:text}`weather_enbs_besp`. Because its fee even exceeds the
+# {glue:text}`weather_ops_evpi` perfect-information ceiling, the grower should
+# purchase the sub-seasonal outlook and decline the bespoke package.
 #
 # ## References
 #
