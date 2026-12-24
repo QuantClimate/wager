@@ -20,7 +20,7 @@ A decision analysis in `wager` flows through three immutable components. A `Beli
 
 - [Risk-Aware Decisions with wager](tutorials/quickstart.py) — end-to-end payoff, positive-loss, EVPI, and custom criteria walkthrough
 - [Value of Information Analysis](tutorials/voi.py) — risk-aware EVPI, cross-fitted EVPPI, and EVSI / ENBS study valuation
-- [Coastal Flood Defence Sizing](tutorials/flood_defence.py) — Bayesian extreme-value seawall sizing with safety constraints and Value of Information
+- [Coastal Flood Defence Sizing](tutorials/flood_defence.py) — constrained Bayesian extreme-value seawall sizing and pre-construction Value of Information
 - [API Reference](reference/index.md) — complete public API documentation
 
 ```{toctree}
