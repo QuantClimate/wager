@@ -227,7 +227,7 @@ ax2.axvline(-1.5, color="warning", ls="--", lw=1.2)
 arr = {"arrowstyle": "->", "color": "oxblood", "lw": 0.9}
 ax2.annotate(
     f"{p_frost_15:.1f}% below -1.5 °C",
-    xy=(-2.2, 0.045),
+    xy=(-2.1, 0.085),
     xytext=(-5.7, 0.17),
     color="oxblood",
     fontsize=8.5,
@@ -398,7 +398,7 @@ plotting.serif_title("Expected profit against worst-5% tail cashflow", ax2)
 plt.show()
 
 # %% [markdown]
-# Under `MeanCVaR(0.05, w=0.5)`, `fans_plus_cover` wins at
+# Under `MeanCVaR(alpha=0.05, risk_weight=0.5)`, `fans_plus_cover` wins at
 # {glue:text}`weather_mcvar_hybrid` ± {glue:text}`weather_mcvar_hybrid_se`,
 # ahead of `frost_fans` by {glue:text}`weather_mcvar_fans_gap` ±
 # {glue:text}`weather_mcvar_fans_gap_se`. Commercial premiums carry a
@@ -427,11 +427,11 @@ plt.show()
 # Value of Information to this operational choice avoids assuming an insurer
 # holds parametric tariffs fixed while the grower acts on a private forecast.
 #
-# Expected Value of Perfect Information, written EVPI and due to
-# {cite:t}`weather-raiffa1961applied`, sets the ceiling on any forecast.
-# Expected Value of Partial Perfect Information, written EVPPI, isolates the
-# gain from resolving `station_temp` versus `basis_error` via the penalised
-# B-spline smoother and chain-aware cross-fitting of
+# Under risk-neutral expected profit, Expected Value of Perfect Information,
+# written EVPI and due to {cite:t}`weather-raiffa1961applied`, sets the ceiling
+# on any forecast. Expected Value of Partial Perfect Information, written EVPPI,
+# isolates the gain from resolving `station_temp` versus `basis_error` via the
+# penalised B-spline smoother and chain-aware cross-fitting of
 # {cite:t}`weather-strong2014estimating`. Regression-based Expected Value of
 # Sample Information, written EVSI after {cite:t}`weather-strong2015estimating`,
 # then tests two products against their fees via Expected Net Benefit of
@@ -525,16 +525,27 @@ vals, ses = [float(r[1].value) for r in rows], [float(r[1].mc_se) for r in rows]
 fig, ax = plt.subplots(figsize=(8.6, 3.6))
 bar_kw = {"ecolor": "ink", "capsize": 2.5, "error_kw": {"lw": 1.0}}
 ax.barh(y, vals, xerr=ses, height=0.56, color=[r[2] for r in rows], **bar_kw)
-ax.axvline(vals[0], color="ink", ls=":", lw=1.0, alpha=0.55, label="EVPI ceiling")
+ax.axvline(
+    vals[0], color="ink", ls=":", lw=1.0, alpha=0.55, zorder=1, label="EVPI ceiling"
+)
 ax.plot([vals[4], 28.0], [4, 4], color="warning", ls="--", lw=1.0, alpha=0.65)
 fee_kw = {"marker": "D", "s": 48, "color": "paper", "edgecolor": "ink", "lw": 1.4}
 ax.scatter([4.0, 28.0], [3, 4], zorder=5, label="Quoted forecast fee", **fee_kw)
+txt_bg = {"facecolor": "paper", "edgecolor": "none", "pad": 1.2}
 for i in range(3):
-    ax.text(vals[i] + ses[i] + 0.6, i, f"£{vals[i]:.2f}k", va="center", fontsize=8.5)
+    ax.text(
+        vals[i] + ses[i] + 0.6,
+        i,
+        f"£{vals[i]:.2f}k",
+        va="center",
+        fontsize=8.5,
+        bbox=txt_bg,
+        zorder=4,
+    )
 out_lbl = f"£{vals[3]:.2f}k vs £4.0k fee (ENBS {_gbp(out_enbs, signed=True)})"
 besp_lbl = f"£{vals[4]:.2f}k vs £28.0k fee (ENBS {_gbp(besp_enbs, signed=True)})"
-lbl_kw = {"va": "center", "fontsize": 8.5, "fontweight": "semibold"}
-ax.text(vals[3] + ses[3] + 0.6, 3, out_lbl, color="oxblood", **lbl_kw)
+lbl_kw = {"va": "center", "fontsize": 8.5, "fontweight": "semibold", "zorder": 4}
+ax.text(vals[3] + ses[3] + 0.6, 3, out_lbl, color="oxblood", bbox=txt_bg, **lbl_kw)
 ax.text(28.8, 4, besp_lbl, color="warning", **lbl_kw)
 ax.set(yticks=y, yticklabels=[r[0] for r in rows], xlim=(0, 52))
 ax.set_xlabel("Expected value of information (£k, ±1 MCSE)")
